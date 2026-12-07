@@ -15,12 +15,12 @@ async function mountExample() {
   const provider = params.get('provider')
   if (demo === 'bugs' || provider === 'local') {
     const { bugDemoProjectId, seedBugDemo } = await import('./bug-demo')
-    runtimeConfig.collaboration = { projectId: bugDemoProjectId }
+    runtimeConfig.collaboration = { provider: 'local', projectId: bugDemoProjectId }
     seedBugDemo()
-  } else if (provider === 'rest' || import.meta.env.DEV) {
+  } else {
     runtimeConfig.collaboration = {
       provider: 'rest',
-      apiBaseUrl: params.get('apiBaseUrl') || '/api/v1',
+      apiBaseUrl: params.get('apiBaseUrl') || (import.meta.env.DEV ? '/api/v1' : undefined),
       projectId: params.get('projectId') || 'demo-app',
       codeBranch: params.get('codeBranch') || 'main',
       token: params.get('token') || undefined,

@@ -118,18 +118,18 @@ interface BugRemoteExportPayload {
 }
 
 export function requireRemoteBugsForExport(remote: BugRemoteExportPayload | null, remoteReady = true) {
-  if (!remoteReady) throw new Error('未启用 Gitee Bug 协作，无法导出远端最新数据')
-  if (!remote?.exists) throw new Error('Gitee Bug 文件不存在，无法导出远端最新数据')
+  if (!remoteReady) throw new Error('当前处于本地演示模式，无法导出远端最新 Bug 数据')
+  if (!remote?.exists) throw new Error('自建后端 Bug 数据不存在，无法导出远端最新数据')
   return normalizeCompleteRemoteBugs(remote.value)
 }
 
 export function normalizeCompleteRemoteBugs(value: ProductBug[]) {
   const normalized = normalizeBugs(value)
-  if (normalized.length !== value.length) throw new Error('Gitee Bug 数据包含无效记录，已停止操作以避免遗漏')
+  if (normalized.length !== value.length) throw new Error('远端 Bug 数据包含无效记录，已停止操作以避免遗漏')
   const invalidHistoryAttachments = value.some((bug) => Array.isArray(bug.history) && bug.history.some((entry) =>
     entry && entry.attachments !== undefined && !Array.isArray(entry.attachments),
   ))
-  if (invalidHistoryAttachments) throw new Error('Gitee Bug 数据包含无效附件或状态历史，已停止操作以避免遗漏')
+  if (invalidHistoryAttachments) throw new Error('远端 Bug 数据包含无效附件或状态历史，已停止操作以避免遗漏')
   const remoteAttachmentCount = value.reduce((count, bug) => count
     + (Array.isArray(bug.attachments) ? bug.attachments.length : 0)
     + (Array.isArray(bug.history) ? bug.history.reduce((sum, entry) => sum + (Array.isArray(entry?.attachments) ? entry.attachments.length : 0), 0) : 0), 0)
@@ -139,7 +139,7 @@ export function normalizeCompleteRemoteBugs(value: ProductBug[]) {
     + bug.history.reduce((sum, entry) => sum + (entry.attachments?.length ?? 0), 0), 0)
   const normalizedHistoryCount = normalized.reduce((count, bug) => count + bug.history.length, 0)
   if (remoteAttachmentCount !== normalizedAttachmentCount || remoteHistoryCount !== normalizedHistoryCount) {
-    throw new Error('Gitee Bug 数据包含无效附件或状态历史，已停止操作以避免遗漏')
+    throw new Error('远端 Bug 数据包含无效附件或状态历史，已停止操作以避免遗漏')
   }
   return normalized
 }

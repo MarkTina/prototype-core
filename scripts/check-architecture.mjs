@@ -16,7 +16,7 @@ const CORE_ENTRIES = [
 ]
 const SOURCE_EXTENSIONS = new Set(['.ts', '.mjs', '.vue'])
 const FORBIDDEN_PRODUCT_IMPORT = /(?:from\s*|import\s*)['"][^'"]*(?:\/product\/|\/pages\/)[^'"]*['"]/g
-const FORBIDDEN_HELP_IMPORT = /(?:from\s*|import\s*)['"][^'"]*(?:productAdapter|usePrototype|collaborationStore|annotationClient|bugClient|ossClient)[^'"]*['"]/g
+const FORBIDDEN_HELP_IMPORT = /(?:from\s*|import\s*)['"][^'"]*(?:productAdapter|usePrototype|collaborationStore|annotationClient|restApiClient|bugClient|ossClient)[^'"]*['"]/g
 const ALLOWED_PACKAGE_FILES = new Set([
   'dist',
   'scripts/sync-page-descriptions.mjs',

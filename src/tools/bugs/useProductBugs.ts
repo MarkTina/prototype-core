@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { bugRemoteEnabled, createRemoteBugVersion, loadRemoteBugs, loadRemoteBugVersions, updateRemoteBugs } from './bugClient'
+import { createRemoteBugVersion, isBugRemoteEnabled, loadRemoteBugs, loadRemoteBugVersions } from './bugClient'
 import { collaborationContextStorageKey, getCollaborationContext, migrateFileCollaborationCache, readCollaborationCache, writeCollaborationCache } from '../../prototype/collaborationStore'
 import { CollaborationConflictError } from '../../prototype/annotationClient'
 import { restChangeBugStatus, restCreateBug, restDeleteBug, restUpdateBug } from '../../prototype/restApiClient'
@@ -8,8 +8,8 @@ import { bugOwnerRoles, bugSeverities, bugSourceSides, bugStatuses, bugTypes, no
 import type { ProductBug, ProductBugAttachment } from './types'
 
 const bugs = ref<ProductBug[]>([])
-const bugRemoteReady = ref(bugRemoteEnabled)
-const bugSyncStatus = ref<'idle' | 'loading' | 'success' | 'conflict' | 'error'>(bugRemoteEnabled ? 'loading' : 'idle')
+const bugRemoteReady = ref(isBugRemoteEnabled())
+const bugSyncStatus = ref<'idle' | 'loading' | 'success' | 'conflict' | 'error'>(bugRemoteReady.value ? 'loading' : 'idle')
 const bugSyncMessage = ref('')
 const bugMutating = ref(false)
 const bugVersions = ref<BugReportVersion[]>([defaultBugVersion])
@@ -17,6 +17,11 @@ const activeBugVersion = ref(defaultBugVersion)
 let preferredVersionId = defaultBugVersion.id
 let initialized = false
 let refreshVersion = 0
+
+function syncRemoteFlag() {
+  bugRemoteReady.value = getCollaborationContext().remoteReadable
+  return bugRemoteReady.value
+}
 
 function bugCacheKind(versionId: string): 'bugs' | `bugs:${string}` {
   return versionId === defaultBugVersion.id ? 'bugs' : `bugs:${versionId}`
@@ -72,6 +77,7 @@ function setBugSync(status: typeof bugSyncStatus.value, message = '') {
 }
 
 async function refreshVersionBugs(request: number, catalogError = '') {
+  const remoteReady = syncRemoteFlag()
   const versionId = activeBugVersion.value.id
   const kind = bugCacheKind(versionId)
   if (kind === 'bugs') migrateFileCollaborationCache<ProductBug[]>(kind)
@@ -81,10 +87,9 @@ async function refreshVersionBugs(request: number, catalogError = '') {
   }
   const snapshot = readCollaborationCache<ProductBug[]>(kind)
   bugs.value = normalizeBugs(snapshot?.value ?? [])
-  if (bugRemoteReady.value) {
+  if (remoteReady) {
     try {
-      const label = getCollaborationContext().provider === 'rest' ? '云端接口' : 'Gitee'
-      setBugSync('loading', `正在同步 ${label} Bug 数据`)
+      setBugSync('loading', '正在同步自建后端 Bug 数据')
       const remote = await loadRemoteBugs(versionId)
       if (!isCurrent()) return
       const cached = readCollaborationCache<ProductBug[]>(kind)
@@ -100,23 +105,23 @@ async function refreshVersionBugs(request: number, catalogError = '') {
     } catch (error) {
       if (!isCurrent()) return
       const cached = readCollaborationCache<ProductBug[]>(kind)
-      const label = getCollaborationContext().provider === 'rest' ? '云端接口' : 'Gitee'
-      const message = error instanceof Error ? error.message : `${label} Bug 数据同步失败`
+      const message = error instanceof Error ? error.message : '自建后端 Bug 数据同步失败'
       if (cached) writeCollaborationCache(kind, cached.value, cached.revision, cached.lastRemoteSyncAt, cached.status === 'pending' ? 'pending' : 'stale', message)
       setRefreshStatus('error', message)
       return
     }
   }
-  setRefreshStatus('idle', '当前使用本地 Bug 数据')
+  setRefreshStatus('idle', '当前使用本地 Bug 演示数据')
 }
 
 async function refreshBugs() {
   if (bugMutating.value) return
+  const remoteReady = syncRemoteFlag()
   restoreVersionPreference()
   const request = ++refreshVersion
-  applyCatalog(readCachedVersions(), !bugRemoteReady.value)
+  applyCatalog(readCachedVersions(), !remoteReady)
   let catalogError = ''
-  if (bugRemoteReady.value) {
+  if (remoteReady) {
     setBugSync('loading', '正在读取 Bug 版本清单')
     try {
       const remote = await loadRemoteBugVersions()
@@ -147,6 +152,7 @@ async function selectBugVersion(versionId: string) {
 
 async function createBugVersion(name: string, operatorName: string) {
   if (bugMutating.value) throw new Error('另一个 Bug 操作正在保存，请稍后重试')
+  const remoteReady = syncRemoteFlag()
   const version = {
     id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join(''),
     name: validateBugVersionName(name),
@@ -157,7 +163,7 @@ async function createBugVersion(name: string, operatorName: string) {
     setBugSync('loading', '正在保存 Bug 版本')
     let versions: BugReportVersion[]
     let sessionOnly = false
-    if (bugRemoteReady.value) {
+    if (remoteReady) {
       const saved = await createRemoteBugVersion(operatorName, version)
       versions = saved.value
       writeCollaborationCache('bug-versions', versions, saved.sha, new Date().toISOString(), 'synced')
@@ -178,33 +184,18 @@ async function createBugVersion(name: string, operatorName: string) {
   }
 }
 
-async function persistBugs(operatorName: string, operation: string, transform: (current: ProductBug[]) => ProductBug[]) {
+function saveLocalBugs(transform: (current: ProductBug[]) => ProductBug[]) {
   if (bugMutating.value) return false
   const versionId = activeBugVersion.value.id
   const kind = bugCacheKind(versionId)
   bugMutating.value = true
   refreshVersion += 1
-  const applyTransform = (current: ProductBug[]) => {
-    const normalizedCurrent = bugRemoteReady.value ? normalizeCompleteRemoteBugs(current) : normalizeBugs(current)
-    return normalizeBugs(transform(normalizedCurrent))
-  }
   try {
-    if (bugRemoteReady.value) {
-      setBugSync('loading', '正在提交 Gitee Bug 数据')
-      const saved = await updateRemoteBugs(operatorName, operation, applyTransform, versionId)
-      bugs.value = normalizeBugs(saved.value)
-      writeCollaborationCache(kind, bugs.value, saved.sha, new Date().toISOString(), 'synced')
-      setBugSync('success', 'Bug 数据已提交')
-      return true
-    }
     const previous = readCollaborationCache<ProductBug[]>(kind)
-    bugs.value = applyTransform(normalizeBugs(previous?.value ?? bugs.value))
+    bugs.value = normalizeBugs(transform(normalizeBugs(previous?.value ?? bugs.value)))
     const cached = writeCollaborationCache(kind, bugs.value, previous?.revision ?? null, previous?.lastRemoteSyncAt ?? null, 'pending')
-    setBugSync('success', cached.persistence === 'session' ? '浏览器存储不可用，Bug 数据仅在本次会话保留，刷新后可能丢失' : 'Bug 数据已保存到本地，尚未推送 Gitee')
+    setBugSync('success', cached.persistence === 'session' ? '浏览器存储不可用，Bug 数据仅在本次会话保留，刷新后可能丢失' : 'Bug 数据已保存到本地演示缓存')
     return true
-  } catch (error) {
-    setBugSync(error instanceof CollaborationConflictError ? 'conflict' : 'error', error instanceof Error ? error.message : 'Bug 数据保存失败')
-    return false
   } finally {
     bugMutating.value = false
   }
@@ -217,7 +208,7 @@ async function runRestBugMutation(action: () => Promise<ProductBug[]>, successMe
   bugMutating.value = true
   refreshVersion += 1
   try {
-    setBugSync('loading', '正在提交云端 Bug 数据')
+    setBugSync('loading', '正在提交自建后端 Bug 数据')
     const nextList = normalizeBugs(await action())
     bugs.value = nextList
     writeCollaborationCache(kind, nextList, '', new Date().toISOString(), 'synced')
@@ -245,7 +236,7 @@ async function createBugRecord(
   },
   fallbackTransform: (current: ProductBug[]) => ProductBug[],
 ): Promise<ProductBug | null> {
-  if (getCollaborationContext().provider === 'rest') {
+  if (syncRemoteFlag()) {
     let created: ProductBug | null = null
     const ok = await runRestBugMutation(async () => {
       created = await restCreateBug(activeBugVersion.value.id, input)
@@ -254,7 +245,7 @@ async function createBugRecord(
     return ok ? created : null
   }
   let createdLocal: ProductBug | null = null
-  const ok = await persistBugs(input.reporterName, '新增 Bug', (current) => {
+  const ok = saveLocalBugs((current) => {
     const next = fallbackTransform(current)
     createdLocal = next[0] ?? null
     return next
@@ -278,7 +269,7 @@ async function updateBugRecord(
   operatorName: string,
   fallbackTransform: (current: ProductBug[]) => ProductBug[],
 ): Promise<boolean> {
-  if (getCollaborationContext().provider === 'rest') {
+  if (syncRemoteFlag()) {
     if (!bug.uid || typeof bug.revision !== 'number') {
       setBugSync('error', 'Bug 缺少远端唯一标识或版本基线，请刷新后重试')
       return false
@@ -301,7 +292,7 @@ async function updateBugRecord(
       return bugs.value.map((item) => (item.uid === updated.uid ? updated : item))
     }, 'Bug 修改已保存')
   }
-  return persistBugs(operatorName, '编辑 Bug 内容', fallbackTransform)
+  return saveLocalBugs(fallbackTransform)
 }
 
 async function changeBugStatusRecord(
@@ -315,7 +306,7 @@ async function changeBugStatusRecord(
   },
   fallbackTransform: (current: ProductBug[]) => ProductBug[],
 ): Promise<boolean> {
-  if (getCollaborationContext().provider === 'rest') {
+  if (syncRemoteFlag()) {
     if (!bug.uid || typeof bug.revision !== 'number') {
       setBugSync('error', 'Bug 缺少远端唯一标识或版本基线，请刷新后重试')
       return false
@@ -332,7 +323,7 @@ async function changeBugStatusRecord(
       return bugs.value.map((item) => (item.uid === updated.uid ? updated : item))
     }, 'Bug 状态已更新')
   }
-  return persistBugs(input.operatorName, '变更 Bug 状态', fallbackTransform)
+  return saveLocalBugs(fallbackTransform)
 }
 
 async function deleteBugRecord(
@@ -341,7 +332,7 @@ async function deleteBugRecord(
   deleteCode: string,
   fallbackTransform: (current: ProductBug[]) => ProductBug[],
 ): Promise<boolean> {
-  if (getCollaborationContext().provider === 'rest') {
+  if (syncRemoteFlag()) {
     if (!bug.uid) {
       setBugSync('error', 'Bug 缺少远端唯一标识，请刷新后重试')
       return false
@@ -351,17 +342,18 @@ async function deleteBugRecord(
       return bugs.value.filter((item) => item.uid !== bug.uid)
     }, 'Bug 已删除')
   }
-  return persistBugs(operatorName, `删除 Bug ${bug.id}`, fallbackTransform)
+  return saveLocalBugs(fallbackTransform)
 }
 
 async function loadLatestBugsForExport() {
+  const remoteReady = syncRemoteFlag()
   const versionId = activeBugVersion.value.id
-  const remote = bugRemoteReady.value ? await loadRemoteBugs(versionId) : null
-  if (bugRemoteReady.value && !remote && versionId !== defaultBugVersion.id) {
+  const remote = remoteReady ? await loadRemoteBugs(versionId) : null
+  if (remoteReady && !remote && versionId !== defaultBugVersion.id) {
     const catalog = await loadRemoteBugVersions()
     if (catalog?.value.some((version) => version.id === versionId)) return []
   }
-  return requireRemoteBugsForExport(remote, bugRemoteReady.value)
+  return requireRemoteBugsForExport(remote, remoteReady)
 }
 
 const unresolvedBugCount = computed(() => bugs.value.filter((bug) => unresolvedBugStatuses.includes(bug.status)).length)
@@ -386,7 +378,6 @@ export function useProductBugs() {
     selectBugVersion,
     createBugVersion,
     refreshBugs,
-    persistBugs,
     createBugRecord,
     updateBugRecord,
     changeBugStatusRecord,

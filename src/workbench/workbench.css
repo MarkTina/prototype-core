@@ -29,6 +29,7 @@
   --pc-mono: 'IBM Plex Mono', Consolas, monospace;
   --pc-body-size: 14px;
   --pc-table-size: 13px;
+  --pc-bug-title-size: 20px;
   --pc-meta-size: 12px;
   --pc-title-size: 32px;
   --pc-section-size: 18px;
@@ -269,7 +270,8 @@
 .pc-workbench .bug-filter-bar { padding-block: var(--pc-s8); }
 .pc-workbench :is(.bug-list, .test-case-table-wrap).pc-record-scroll { overflow: auto; border: var(--pc-line-width) solid var(--pc-line); border-radius: var(--pc-r-control); background: var(--pc-panel); }
 .pc-workbench .pc-record-table { width: 100%; border-collapse: separate; border-spacing: 0; color: var(--pc-body); font: 400 var(--pc-table-size)/1.5 var(--pc-font); text-align: start; }
-.pc-workbench .bug-list .pc-record-table { min-width: 42rem; }
+.pc-workbench .bug-list .pc-record-table { min-width: 36rem; }
+.pc-workbench .bug-list .pc-record-table td { padding-block: var(--pc-s12); }
 .pc-workbench .test-case-table.pc-record-table { width: max(100%, 70rem); }
 .pc-workbench .pc-record-table :is(th, td) { height: var(--pc-row); padding: var(--pc-s8) var(--pc-s12); border: 0; border-block-end: var(--pc-line-width) solid var(--pc-line); vertical-align: middle; }
 .pc-workbench .pc-record-table th { position: sticky; top: 0; z-index: 2; background: var(--pc-quiet); color: var(--pc-muted); font-weight: 700; text-align: start; white-space: nowrap; }
@@ -284,6 +286,8 @@
 .pc-workbench .bug-record-image-fallback { display: grid; justify-items: center; font-size: var(--pc-meta-size); }
 .pc-record-id { font-family: var(--pc-mono); font-variant-numeric: tabular-nums; }
 .pc-record-link { color: var(--pc-action); text-decoration: underline; text-underline-offset: var(--pc-focus-width); text-align: start; overflow-wrap: anywhere; }
+.pc-workbench .bug-record-title { display: inline-block; margin-block-end: var(--pc-s4); color: var(--pc-text); font-size: var(--pc-bug-title-size); font-weight: 700; line-height: 1.4; text-decoration: none; }
+.pc-workbench .bug-record-title:hover { color: var(--pc-action); text-decoration: underline; }
 .pc-record-tag { display: inline-block; border-radius: var(--pc-r-pill); padding: var(--pc-focus-width) var(--pc-s8); color: var(--pc-body); background: var(--pc-quiet); font-size: var(--pc-meta-size); white-space: nowrap; }
 .pc-record-tag[data-tone='danger'] { color: var(--pc-danger); background: var(--pc-danger-bg); }
 .pc-record-tag[data-tone='warning'] { color: var(--pc-warning); background: var(--pc-warning-bg); }

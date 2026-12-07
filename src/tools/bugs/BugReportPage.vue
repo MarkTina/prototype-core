@@ -140,7 +140,7 @@ const exportNotice = ref('')
 const exportNoticeTone = ref<'success' | 'error'>('success')
 const lightbox = reactive({ open: false, attachments: [] as ProductBugAttachment[], index: 0 })
 const listPreviewLimit = 2
-const ossReady = ossUploadEnabled()
+const ossReady = computed(() => ossUploadEnabled())
 const versionFormOpen = ref(false)
 const reportFormOpen = ref(false)
 const versionName = ref('')
@@ -540,8 +540,7 @@ async function deleteBug() {
   const bug = selectedBug.value
   const locator = selectedBugLocator.value
   if (!bug || !locator) return
-  const isRest = getCollaborationContext().provider === 'rest'
-  if ((!isRest && (!deleteBugCode || deleteSecret.value.trim() !== deleteBugCode)) || (isRest && deleteBugCode && deleteSecret.value.trim() !== deleteBugCode)) {
+  if (deleteBugCode && deleteSecret.value.trim() !== deleteBugCode) {
     deleteError.value = '密钥不正确'
     return
   }
@@ -714,7 +713,7 @@ async function handleExportBugs() {
         </button>
         <button class="bug-export-btn" type="button" :disabled="!bugRemoteReady || bugSyncStatus === 'loading' || versionBusy" @click="handleExportBugs">
           <span class="bug-refresh-main"><FileSpreadsheet class="h-4 w-4" /><span>{{ exportingBugs ? '导出中' : '导出 Excel' }}</span></span>
-          <span class="bug-export-status" :class="`is-${exportNoticeTone}`" :title="exportNotice">{{ exportNotice || (bugRemoteReady ? '仅导出当前版本' : '未启用 Gitee') }}</span>
+          <span class="bug-export-status" :class="`is-${exportNoticeTone}`" :title="exportNotice">{{ exportNotice || (bugRemoteReady ? '仅导出当前版本' : '本地演示模式不可导出') }}</span>
         </button>
       </div>
     </header>
@@ -750,7 +749,7 @@ async function handleExportBugs() {
           <div class="bug-section-title"><ImagePlus class="h-4 w-4" /><span>问题截图</span></div>
           <button class="bug-image-picker" type="button" :disabled="pendingImages.length >= MAX_PENDING_IMAGES" @click="imageInputRef?.click()">选择图片 / 粘贴截图</button>
           <input ref="imageInputRef" class="hidden" type="file" accept="image/png,image/jpeg,image/webp" multiple @change="mainImageQueue.handleInput" />
-          <p class="bug-image-hint">支持 png、jpg、webp；最多 10 张；图片将按原文件直接上传 OSS。</p>
+          <p class="bug-image-hint">支持 png、jpg、webp；最多 10 张；图片将上传至后端图片服务。</p>
           <BugPendingImagesList :images="pendingImages" show-original-size disable-when-uploading @remove="mainImageQueue.remove" />
           <p v-if="imageNotice" class="bug-form-error">{{ imageNotice }}</p>
         </section>
@@ -786,12 +785,12 @@ async function handleExportBugs() {
             {{ bugSyncStatus === 'loading' ? '正在读取当前版本…' : bugSyncStatus === 'error' || bugSyncStatus === 'conflict' ? (bugSyncMessage || '无法读取当前版本，请刷新重试。') : '当前筛选条件下暂无 Bug。' }}
           </p>
           <table v-else class="pc-record-table" aria-label="当前提报版本工单">
-            <thead><tr><th scope="col">编号</th><th scope="col">工单标题</th><th scope="col">状态</th><th scope="col">等级</th><th scope="col">归属 / 发生侧</th><th scope="col">提报信息</th></tr></thead>
+            <thead><tr><th scope="col">编号</th><th scope="col">工单标题</th><th scope="col">状态</th><th scope="col">归属 / 发生侧</th></tr></thead>
             <tbody>
               <tr v-for="bug in paginatedBugs" :key="bugRowKey(bug)">
                 <td class="pc-record-id">{{ displayedBugId(bug.id) }}</td>
                 <td>
-                  <button type="button" class="pc-record-link" @click="openBug(bug)">{{ bug.title }}</button>
+                  <button type="button" class="pc-record-link bug-record-title" @click="openBug(bug)">{{ bug.title }}</button>
                   <small>{{ bug.type }}<template v-if="bug.attachments?.length"> · {{ bug.attachments.length }} 张截图</template></small>
                   <div v-if="bug.attachments?.length" class="bug-record-previews" role="group" :aria-label="`${bug.title}的截图`">
                     <button v-for="(attachment, index) in bug.attachments.slice(0, listPreviewLimit)" :key="attachment.id" type="button" :aria-label="`查看截图 ${index + 1}：${attachment.name}`" :title="attachment.name" @click="openImagePreview(bug.attachments, index)">
@@ -802,9 +801,7 @@ async function handleExportBugs() {
                   </div>
                 </td>
                 <td><span class="pc-record-tag" :data-tone="statusTone[bug.status]">{{ bug.status }}</span></td>
-                <td>{{ bug.severity }}</td>
                 <td>{{ bug.ownerRoles.join('、') }}<small>{{ bug.sourceSide }}<template v-if="bug.sourceSideVersion"> · {{ bug.sourceSideVersion }}</template></small></td>
-                <td>{{ bug.reporterName }}<small>{{ formatDateTime(bug.createdAt) }}<template v-if="bug.fixerName"> · 修复人 {{ bug.fixerName }}</template></small></td>
               </tr>
             </tbody>
           </table>

@@ -8,29 +8,17 @@ const emit = defineEmits<{ close: [] }>()
 const hasValue = (val: unknown) => (typeof val === 'string' ? Boolean(val.trim()) : val === true)
 
 const groups = computed(() => {
-  const { collaboration = {}, oss = {}, auth = {}, environment, tools } = props.runtimeConfig
+  const { collaboration = {}, auth = {}, environment, tools } = props.runtimeConfig
   const deployment = environment?.deployment ?? {}
   const check = (name: string, val: unknown) => ({ name, configured: hasValue(val) })
   return [
     {
-      id: 'gitee', title: 'Gitee 协作',
+      id: 'backend', title: '自建协作后端',
       items: [
-        check('VITE_COLLABORATION_PROVIDER', collaboration.provider),
-        check('VITE_COLLABORATION_OWNER', collaboration.owner),
-        check('VITE_COLLABORATION_REPO', collaboration.repo),
-        check('VITE_COLLABORATION_REMOTE_BRANCH', collaboration.remoteBranch),
+        check('VITE_COLLABORATION_API_BASE_URL', collaboration.apiBaseUrl),
         check('VITE_COLLABORATION_PROJECT_ID', collaboration.projectId),
         check('VITE_COLLABORATION_CODE_BRANCH', collaboration.codeBranch),
         check('VITE_COLLABORATION_TOKEN', collaboration.token),
-      ],
-    },
-    {
-      id: 'oss', title: '对象存储 OSS',
-      items: [
-        check('VITE_OSS_BUCKET_IDENTIFIER', oss.bucket),
-        check('VITE_OSS_BASE_URL', oss.baseUrl),
-        check('VITE_OSS_ACCESS_KEY_ID', oss.accessKeyId),
-        check('VITE_OSS_ACCESS_KEY_SECRET', oss.accessKeySecret),
       ],
     },
     {

@@ -20,8 +20,8 @@
 
 ## 当前现状与限制
 
-- 内核与移动端/PC 最小示例均可构建，现有自动化测试为 86 项；新增 `pnpm check`（架构/依赖/隔离/密钥守卫 + 工作台设计令牌 + `vue-tsc`）、`pnpm pack:check` 与 `.github/workflows/ci.yml` PR 门禁。存储集成测试通过真实源码与模拟 Gitee 覆盖编辑竞态、初始化、冲突、部分成功、断网重启、存储配额失败和 Bug 版本隔离。
-- 已完成 `docs/CODE-REDUCTION-MANUAL.md` Phase 1–3 前端代码瘦身与模块化拆分，并新增标准 REST API 协作模式（`collaboration.provider: 'rest'` + `apiBaseUrl` + `src/prototype/restApiClient.ts`），与原有 `gitee` 模式双模式兼容；已与本地 Go + SQLite 后端完成全链路联调（初始化、注释/用例记录级并发、页面描述/流程乐观锁 `409`、Bug 原子编号与上传代理）。
+- 内核与移动端/PC 最小示例均可构建，现有自动化测试为 58 项；新增 `pnpm check`（架构/依赖/隔离/密钥守卫 + 工作台设计令牌 + `vue-tsc`）、`pnpm pack:check` 与 `.github/workflows/ci.yml` PR 门禁。存储集成测试覆盖标准 RESTful 协作接口、`If-Match` 乐观锁冲突、初始化保护、轮询防覆盖、存储配额降级和 Bug 提报版本隔离。
+- 协作层已全面切换至自建 REST + SQLite 后端（默认接入 `https://prototype-core.altimodo.com/api/v1`，可通过 `apiBaseUrl` 覆盖，显式 `provider: 'local'` 仅用于本地演示）；`src/prototype/giteeContents.mjs` 及前端 OSS 直签密钥逻辑已移除，`scripts/sync-page-descriptions.mjs` 统一调用后端 `POST /page-descriptions/sync`。Bug 列表工单标题已放大为 `16px` 加粗高对比显示（`--pc-bug-title-size`）。
 - 内核工具文案由 `src/i18n/coreCopy.ts` 单一中文源管理，注释、页面描述、协作状态、数据源和测试工具不随语言切换；`product.copy.zh/en` 只负责消费者业务文案和业务状态标签。
 - 包可生成 `.tgz`，包含 ESM、声明文件和完整 CSS，不包含产品文件或源仓库配置。
 - 顶部导航展示当前内核包版本，并在应用启动后从 npm `latest` 查询最新版本；查询失败只降级显示，不影响原型主流程。
@@ -149,17 +149,17 @@
 - **影响**: 同一协作上下文共享版本清单，选择留在浏览器，列表、角标与 Excel 均按当前版本。首期不支持改名、删除版本或移动 Bug。
 - **日期**: 2026-11-23。
 
-### DR-20261207-01: 协作层引入双模式 REST API 适配（保留 Gitee 兼容）
+### DR-20261207-01: 全面切换至自建 REST API + SQLite 协作后端
 
-- **背景**: 远端协作需从浏览器直连 Gitee 文件 API + 客户端 OSS 签名，升级为带事务与乐观锁的标准 RESTful API + SQLite 后端服务；同时需保证既有 Gitee 消费者与 86 项自动化测试零破坏。
-- **决策**: 在 `PrototypeRuntimeConfig.collaboration` 中扩展 `provider: 'rest'` 与 `apiBaseUrl`，新增 `src/prototype/restApiClient.ts` 统一处理 `/api/v1` 信封、Bearer 鉴权、`If-Match`/`expectedRevision` 乐观锁及上传预签名/代理回退，同时保留 `gitee` 原有链路。
-- **原因**: 双模式适配可在不破坏现有公共 API 和存量消费端的前提下，立即打通与 Go + SQLite 后端的端到端联调与持久化。
-- **影响**: 消费者可通过 `provider: 'rest'` 接入自建协作后端；`examples/basic` 在开发模式下默认连接 `/api/v1` 代理（`?demo=bugs` 或 `?provider=local` 仍可回退纯本地演示）。后续移除 Gitee 兼容层（Phase 4 全量切换）前需单独迁移 `giteeContents` 相关测试与同步 CLI。
+- **背景**: 此前版本虽加入 REST API 适配，但默认仍要求显式配置 `provider: 'rest'`，界面与文档保留 Gitee/OSS 逻辑。为使所有消费者默认直连统一自建协作服务，决定彻底移除 Gitee 运行时与前端直传 OSS 密钥依赖。
+- **决策**: `collaborationStore` 默认启用 `provider: 'rest'`（默认 `apiBaseUrl` 指向 `https://prototype-core.altimodo.com/api/v1`，`codeBranch` 默认 `'main'`）；仅当显式传入 `provider: 'local'` 时进入离线演示模式。移除 `giteeContents.mjs` 与相关双模式分支，`EnvironmentCheckModal`、`BugReportPage`、`FlowEditor`、`PageDescriptionEditModal`、`sync-page-descriptions.mjs` 全部对齐自建后端契约；图片上传统一经由后端 `/uploads/presign` 与 `/uploads` 处理。
+- **原因**: 消除双模式分叉带来的心智负担与配置遗漏，避免在浏览器端暴露 Gitee/OSS 敏感密钥，并使所有协作数据受后端数据库事务与 `If-Match` 乐观锁统一保护。
+- **影响**: 消费者升级 `@marktowin/prototype-core` 后无需再配置 `provider: 'rest'` 即可默认连接自建后端；`examples/basic` 在开发模式代理至 `/api/v1`，生产构建默认连接正式服地址。历史 Gitee 仓库数据迁移由 `backend/cmd/migrate-gitee` 一次性工具承接。
 - **日期**: 2026-12-07。
 
 <!-- fresh-meta
 last-updated: 2026-12-07
-trigger-reason: 完成前端代码瘦身、CI/打包守卫强化与 REST API 双模式联调接入
+trigger-reason: 全面切换协作层、同步工具与文档至自建 REST 后端并放大 Bug 列表标题样式
 updated-by: handoff-maintainer
-next-review: 当移除 Gitee 兼容层（Phase 4 全量切换）或首个消费者接入 REST 协作后
+next-review: 当首个业务消费者升级至新版本或发布下一 patch 版本后
 -->

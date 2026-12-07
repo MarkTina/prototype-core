@@ -95,15 +95,15 @@ function selectHighlightColor(color: string) {
         <small v-if="actionNotice" class="page-description-action-notice">{{ actionNotice }}</small>
         <div class="page-description-form-actions" :class="{ 'has-three-actions': selectedSource === 'local-cache' }">
           <button type="button" @click="emit('close')">{{ coreText('annotationCancel') }}</button>
-          <button v-if="selectedSource === (remoteSource ?? 'gitee')" type="submit" :disabled="syncing || !remoteWritable">保存到{{ remoteLabel ?? 'Gitee' }}</button>
+          <button v-if="selectedSource === (remoteSource ?? 'rest')" type="submit" :disabled="syncing || !remoteWritable">保存到{{ remoteLabel ?? '自建后端' }}</button>
           <button v-if="selectedSource === 'local-cache'" type="button" @click="emit('saveCache')">保存缓存</button>
           <button
-            v-if="selectedSource !== (remoteSource ?? 'gitee')"
+            v-if="selectedSource !== (remoteSource ?? 'rest')"
             type="button"
             :disabled="syncing || !sourceAvailable || !remoteWritable"
             @click="emit('pushSource')"
           >
-            推送到{{ remoteLabel ?? 'Gitee' }}
+            推送到{{ remoteLabel ?? '自建后端' }}
           </button>
         </div>
       </form>

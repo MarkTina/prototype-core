@@ -55,12 +55,11 @@ function resolveBaseRevision(
   return revision
 }
 
+export const DEFAULT_COLLABORATION_API_BASE_URL = 'https://prototype-core.altimodo.com/api/v1'
+
 export interface CollaborationContext {
-  provider: string
+  provider: 'rest' | 'local'
   apiBaseUrl: string
-  owner: string
-  repo: string
-  remoteBranch: string
   projectId: string
   codeBranch: string
   branchKey: string
@@ -72,36 +71,30 @@ export interface CollaborationContext {
 
 export function getCollaborationContext(): CollaborationContext {
   const config = getPrototypeRuntime().collaboration ?? {}
-  const provider = config.provider?.trim() ?? ''
-  const apiBaseUrl = (config.apiBaseUrl?.trim() || '/api/v1').replace(/\/+$/, '')
-  const owner = config.owner?.trim() ?? ''
-  const repo = config.repo?.trim() ?? ''
+  const isLocal = config.provider?.trim().toLowerCase() === 'local'
+  const provider: 'rest' | 'local' = isLocal ? 'local' : 'rest'
+  const apiBaseUrl = (config.apiBaseUrl?.trim() || DEFAULT_COLLABORATION_API_BASE_URL).replace(/\/+$/, '')
   const token = config.token?.trim() ?? ''
-  const codeBranch = config.codeBranch?.trim() ?? ''
-  const isRest = provider === 'rest'
-  const missingConnection = isRest ? false : (provider !== 'gitee' || !owner || !repo || !token)
-  const missingBranch = !codeBranch
+  const codeBranch = config.codeBranch?.trim() || 'main'
+  const projectId = config.projectId?.trim() || 'prototype-core'
   return {
     provider,
     apiBaseUrl,
-    owner,
-    repo,
     token,
-    remoteBranch: config.remoteBranch?.trim() || 'master',
-    projectId: config.projectId?.trim() || 'prototype-core',
+    projectId,
     codeBranch,
-    branchKey: codeBranch ? collaborationBranchKey(codeBranch) : 'unknown',
-    remoteReadable: !missingConnection && !missingBranch,
-    remoteWritable: !missingConnection && !missingBranch,
-    unavailableReason: missingBranch ? '无法识别代码分支，当前无法推送' : missingConnection ? 'Gitee 未配置，当前无法推送' : '',
+    branchKey: collaborationBranchKey(codeBranch),
+    remoteReadable: !isLocal,
+    remoteWritable: !isLocal,
+    unavailableReason: isLocal ? '当前处于本地演示模式，未启用自建后端' : '',
   }
 }
 
 export function collaborationContextStorageKey(kind: string) {
   const context = getCollaborationContext()
-  const namespace = context.provider === 'rest'
-    ? [context.provider, context.apiBaseUrl, 'rest', context.projectId, context.branchKey]
-    : [context.provider || 'local', context.owner || 'none', context.repo || 'none', context.remoteBranch, context.projectId, context.branchKey]
+  const namespace = context.provider === 'local'
+    ? ['local', context.projectId, context.branchKey]
+    : [context.provider, context.apiBaseUrl, context.projectId, context.branchKey]
   return collaborationCacheKey(namespace, kind)
 }
 

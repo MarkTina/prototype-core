@@ -57,20 +57,11 @@ export interface PrototypeRuntimeConfig {
     password?: string
   }
   collaboration?: {
-    provider?: string
+    provider?: 'rest' | 'local' | string
     apiBaseUrl?: string
-    owner?: string
-    repo?: string
-    remoteBranch?: string
     projectId?: string
     codeBranch?: string
     token?: string
-  }
-  oss?: {
-    bucket?: string
-    baseUrl?: string
-    accessKeyId?: string
-    accessKeySecret?: string
   }
   tools?: {
     bugDeleteCode?: string

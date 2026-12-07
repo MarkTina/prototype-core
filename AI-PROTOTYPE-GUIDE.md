@@ -9,7 +9,7 @@
 1. 用户的关键词触发了哪类操作。
 2. 应在消费者项目的哪个文件实施。
 3. 页面写完后必须同步哪些注册、状态、流程和协作资源。
-4. 哪些动作只保存本地，哪些动作会写入 Gitee 或 OSS。
+4. 哪些动作只保存本地，哪些动作会写入自建协作后端。
 5. 如何证明操作已经完成，而不是只证明“文件改过了”。
 
 始终遵守以下边界：
@@ -35,14 +35,13 @@
 | 图标选型 | “添加图标”“替换图标”“Iconify”“图标库” | 目标组件、消费者图标组件与依赖 | 按 6.3.1 检索成熟图标、本地按需导入；核对风格、属性透传与可访问名称，不自行绘制常规图标 |
 | 页面状态 | “新增状态”“空状态”“加载态”“失败态”“弹窗态” | 页面组件、`product.states`、双语文案 | 注册状态 ID、实现展示条件、补流程引用和状态级页面描述 |
 | 页面跳转 | “跳转”“返回”“Tab 切换”“进入详情” | 事件处理与 `usePrototypeContext` | 目标已注册；实现 `go/goTab`；检查流程节点一致性 |
-| 流程编排 | “新增流程”“修改流程”“流程图”“推送流程” | 产品定义或本地 `flows.json`、流程编辑器 | 节点引用合法；本地保存；明确需要时推送 Gitee；回读验证 |
-| 页面描述 | “补全页面描述”“页面说明”“重点标注”“验收标准” | `page-descriptions.json`、当前页面/状态 | 按 scope 补全字段；本地种子与远端真值按任务要求同步；精确验证 |
-| 注释批注 | “加注释”“批注”“标注点”“移动注释” | 原型协作面板 | 按当前 scope 操作；更新远端文件和 manifest；核对坐标与计数 |
-| 测试用例 | “测试用例”“测试场景”“导出 Excel” | `test-cases.json`、`#/test-cases` | 按页面/状态 scope 编辑；核对 7 个业务字段；远端写入后精确回读；整体导出验证范围完整 |
-| Bug 管理 | “提 Bug”“更新 Bug”“修改状态”“上传截图” | 内核 Bug 工具 | 写 Bug 真值；附件先传 OSS；回读 Bug 与附件元数据 |
+| 流程编排 | “新增流程”“修改流程”“流程图”“推送流程” | 产品定义或本地 `flows.json`、流程编辑器 | 节点引用合法；本地保存；明确需要时推送自建后端；验证返回版本号 |
+| 页面描述 | “补全页面描述”“页面说明”“重点标注”“验收标准” | `page-descriptions.json`、当前页面/状态 | 按 scope 补全字段；本地种子与自建后端真值按任务要求同步；精确验证 |
+| 注释批注 | “加注释”“批注”“标注点”“移动注释” | 原型协作面板 | 按当前 scope 操作；更新后端注释并同步 manifest；核对坐标与计数 |
+| 测试用例 | “测试用例”“测试场景”“导出 Excel” | `test-cases.json`、`#/test-cases` | 按页面/状态 scope 编辑；核对 7 个业务字段；后端写入后刷新核对；整体导出验证范围完整 |
+| Bug 管理 | “提 Bug”“更新 Bug”“修改状态”“上传截图” | 内核 Bug 工具 | 写自建后端 Bug 真值；附件走后端 `/api/v1/uploads`（或后端预签名 OSS）；核对 Bug 与附件元数据 |
 | 访问认证 | “加登录”“原型密码”“访问账号” | 消费者环境注入、`runtimeConfig.auth` | 显式启用、映射变量、验证门禁与环境检查 |
-| Gitee 协作 | “配置协作”“同步 Gitee”“初始化远端” | `runtimeConfig.collaboration` | 注入连接和分支上下文；验证读写；不得硬编码真实值 |
-| OSS | “配置 OSS”“Bug 图片”“上传附件” | `runtimeConfig.oss` | 注入四项配置；验证上传和访问 URL；说明浏览器端暴露风险 |
+| 自建后端协作 | “配置协作”“同步后端”“初始化远端” | `runtimeConfig.collaboration` | 注入 `apiBaseUrl`/`projectId`/`codeBranch`/`token`；验证读写；不得硬编码真实值 |
 | 部署检查 | “部署变量”“环境检测”“测试服/正式服” | 构建配置、`runtimeConfig.environment` | 只传存在状态布尔值；比较构建产物、远端上下文和域名缓存 |
 | 产品文档配置 | “产品需求文档”“文档地址”“顶部标题”“顶部描述” | `PrototypeProductDefinition.document` | 配置文档标题、描述和 URL；验证按钮在新标签页打开目标文档 |
 | 更新历史 | “更新历史”“提交记录”“Git 历史” | Vite 构建配置、`PrototypeProductDefinition.updateHistory` | 构建时读取消费者仓库提交；注入产品定义；验证最新和历史记录 |
@@ -538,7 +537,7 @@ const { go, goTab, setPrototypeState } = usePrototypeContext()
 - 新页面属于既有流程时，插入正确行列并标明真实状态。
 - 页面有跳转不代表流程自动更新；流程有节点也不代表页面自动可点击。
 - 删除页面时同步删除或替换所有流程引用。
-- 本地流程编辑器“保存”只写缓存草稿；需要团队共享时必须显式推送 Gitee。
+- 本地流程编辑器“保存”只写缓存草稿；需要团队共享时必须显式推送至自建后端。
 
 ### 6.8 补全页面描述
 
@@ -554,7 +553,7 @@ const { go, goTab, setPrototypeState } = usePrototypeContext()
 - `acceptanceCriteria`：可验证的验收标准。
 - `developmentNotes`：实现约束。
 
-描述必须与代码和流程相符，不写空泛宣传语。状态页必须使用状态级 scope；若任务要求同步协作真值，还要写入 Gitee 对应 scope 并更新 manifest。
+描述必须与代码和流程相符，不写空泛宣传语。状态页必须使用状态级 scope；若任务要求同步协作真值，还要同步写入自建后端对应 scope。
 
 ### 6.9 页面完成判定
 
@@ -583,33 +582,33 @@ const { go, goTab, setPrototypeState } = usePrototypeContext()
 
 ### 7.2 删除页面或状态
 
-删除前搜索并确认：产品注册、组件导入、跳转调用、流程节点、本地描述/注释种子、Gitee scope 和 manifest。删除云端数据属于不可逆操作，必须明确说明范围与回滚方式并等待授权。
+删除前搜索并确认：产品注册、组件导入、跳转调用、流程节点、本地描述/注释种子与自建后端 scope。删除远端数据属于不可逆操作，必须明确说明范围与回滚方式并等待授权。
 
 ### 7.3 页面描述与注释
 
 页面描述与注释仍按当前页面或状态的 scope 读取。旧注释的 `x`、`y` 是相对于画布注释层的百分比，不因工作台布局调整而迁移；验收时以落点是否仍对准同一处业务内容为准，不比较浏览器中的绝对像素。
 
-写入路径由消费者 `projectId/codeBranch` 和当前 scope 决定：
+请求路由由消费者 `projectId/codeBranch` 和当前 scope 决定：
 
 ```text
-projects/<projectId>/branches/<branchKey>/
-├─ page-descriptions/<scopeId>.json
-├─ page-descriptions/manifest.json
-├─ annotations/<scopeId>.json
-└─ annotations/manifest.json
+/api/v1/projects/<projectId>/branches/<branchKey>/
+├─ page-descriptions/<scopeId>
+├─ page-descriptions/manifest
+├─ annotations/<scopeId>
+└─ annotations/manifest
 ```
 
-标准动作：读取当前远端 revision → 只修改目标 scope → 写 scope 文件 → 合并 manifest → 精确回读 scope 与 manifest。冲突时刷新后重新判断，不覆盖其他人的更新。
+标准动作：读取当前远端 revision → 只修改目标 scope/记录 → 携带 `If-Match`/`expectedRevision` 保存 → 更新缓存。冲突时刷新后重新判断，不覆盖其他人的更新。
 
-AI 直接补充消费者 `page-descriptions.json` 后，不得只等待缓存自行失效。在已挂载且启用 Gitee 协作的消费者页面中执行：
+AI 直接补充消费者 `page-descriptions.json` 后，不得只等待缓存自行失效。在已挂载且接入自建后端的消费者页面中执行：
 
 ```js
 await window.__PROTOTYPE_CORE__.syncPageDescriptionsFromJson({ scopeIds: ['<scopeId>'] })
 ```
 
-不传 `scopeIds` 时会检查 JSON 中的全部 scope，但只写入远端缺失或内容发生变化的项。每项写入前读取最新 SHA，Scope 写入并回读成功后才合并 manifest。返回值分别列出成功、跳过和失败 Scope；单项失败不会中止后续项，存在 `failedScopes` 时不得宣称同步完成。
+不传 `scopeIds` 时会检查 JSON 中的全部 scope，由后端接口 `/page-descriptions/sync` 批量对比写入。返回值分别列出成功、跳过和失败 Scope；单项失败不会中止后续项，存在 `failedScopes` 时不得宣称同步完成。
 
-需要在终端执行时，使用包提供的 `prototype-core-sync-page-descriptions` 命令并显式传入 owner、repo、projectId、codeBranch 和目标 scope。Token 只允许通过 `AGENT_GITEE_ACCESS_TOKEN` 或 `GITEE_TOKEN` 提供；命令会精确回读 Scope 与 manifest，失败时以非零状态退出。
+需要在终端执行时，使用包提供的 `prototype-core-sync-page-descriptions` 命令并显式传入 `--project-id`、`--code-branch`（可选 `--api-base-url`，默认 `https://prototype-core.altimodo.com/api/v1`）和目标 `--scope`。Token 可通过 `AGENT_PROTOTYPE_TOKEN` 或 `PROTOTYPE_TOKEN` 提供；失败时以非零状态退出。
 
 ### 7.4 流程
 
@@ -617,46 +616,44 @@ await window.__PROTOTYPE_CORE__.syncPageDescriptionsFromJson({ scopeIds: ['<scop
 本地编辑
   → 保存缓存草稿（dirty）
   → 人工检查节点
-  → 显式推送 Gitee
-  → 回读 flows.json
+  → 显式推送后端（If-Match 乐观锁）
+  → 更新本地缓存与版本号
   → 清除 dirty
 ```
 
-导出 `flows.json` 只是下载，不代表已经更新消费者种子或 Gitee。
+导出 `flows.json` 只是下载，不代表已经更新消费者种子或自建后端。
 
 ### 7.5 测试用例
 
 - 通过 `#/test-cases` 进入独立工作台；打开时默认定位当前页面和状态。
 - 固定业务字段为：所属模块、测试项、测试要点、前置条件、测试步骤、预期结果、实际结果。没有真实执行证据时，实际结果保持“未执行”。
-- 新增、编辑和删除都以单条用例显式保存；启用远端时必须回读 `test-cases/<scopeId>.json` 并合并更新 `test-cases/manifest.json`。冲突时停止，不用本地内容静默覆盖远端。
-- Gitee 不可写时只保存为本地 `pending` 缓存，并明确报告“尚未同步”。
-- JSON 与 Excel 都是整体导出；远端协作启用时，内核按 manifest 读取全部 scope，任何 scope 失败都会中止导出。导出文件不代表消费者种子或 Gitee 已更新。
+- 新增、编辑和删除都以单条用例显式调用自建后端保存并携带 `expectedRevision` 乐观锁保护。冲突时停止，不用本地内容静默覆盖远端。
+- 处于 `provider: 'local'` 本地演示模式时只保存为本地 `pending` 缓存，并明确报告“尚未同步”。
+- JSON 与 Excel 都是整体导出；正常接入后端时，导出直接拉取后端最新全量用例并校验范围。导出文件不代表消费者种子或后端已更新。
 - 页面或状态被删除后，历史用例不会自动删除；工作台会以未知页面/状态保留，后续迁移或删除需单独确认。
 
 ### 7.6 Bug 与附件
 
-- 历史 Bug 原地归入 V1，真值仍在 `bugs/bugs.json`（`main` 保留旧目录读取规则）。新提报版本通过工作台显式创建，清单位于 `bugs/versions.json`，首次提报后正文位于 `bugs/versions/<versionId>.json`。清单和单版本正文均以目标文件的远端当前数组为基础，通过 SHA 保护写入和精确回读。
-- 先核对左上角「提报版本」再提交或导出；它与工单字段「发生侧版本」独立。版本、草稿和选择按协作上下文隔离，草稿另外按提报版本隔离。Excel 只导出当前版本的 Gitee 真值，不受筛选和分页影响。
-- 图片先上传 OSS，Bug 数据只保存 URL、objectKey 和元数据。
-- Gitee/OSS 不可用时必须明确当前是否只保存在本地；不得把本地缓存称为团队已同步。
-- 删除 Bug、替换附件或清理 OSS 对象前说明不可逆影响。
+- 历史 Bug 归入 V1；新提报版本通过工作台显式创建并持久化于自建后端，同一项目和代码分支成员共享版本清单与原子自增 `BUG-xxx` 编号。修改、状态变更与删除均受后端乐观锁版本号保护。
+- 先核对左上角「提报版本」再提交或导出；它与工单字段「发生侧版本」独立。版本选择与提报草稿按协作上下文与版本隔离。Excel 只导出当前版本的后端最新真值，不受筛选和分页影响。
+- 图片先上传至自建后端（后端按配置决定走阿里云 OSS 预签名直传或后端磁盘存储 `/api/v1/uploads`），Bug 数据只保存 URL、objectKey 和元数据。
+- 本地演示模式（`provider: 'local'`）或后端不可用时必须明确报告；不得把本地缓存称为团队已同步。
+- 删除 Bug 或清理附件前说明不可逆影响。
 - 桌面布局为左侧提报、右侧列表；窄屏可按需展开提报。带图工单可在列表中直接点缩略图看大图。
 
 ### 7.7 初始化与迁移
 
-- 初始化只创建缺失文件；远端存在不同内容时保护远端，不借初始化覆盖。
-- 迁移前列出源/目标项目、远端分支、代码分支、文件数量和回滚方式。
-- 迁移默认只读预检；只有用户明确授权才执行写入。
-- 部署不会自动把 `public/*.json` 写入 Gitee。
+- 初始化调用后端 `POST /initialize`；只创建缺失记录，远端存在不同内容时返回 `protected`，不借初始化覆盖。
+- 部署静态前端不会自动把 `public/*.json` 写入自建后端。
 
 ## 8. runtimeConfig 接入流程
 
 ### 8.1 配置原则
 
-1. 默认不传 `runtimeConfig`；只启用明确需要的分组。
+1. 默认关闭认证并自动接入自建后端；如需自定义项目标识、分支或认证，通过 `runtimeConfig` 显式注入。
 2. 配置值由消费者构建系统注入，不由内核读取消费者 `.env`。
-3. 禁止把 Token、密码、AccessKey、真实仓库或服务器地址硬编码到源码、示例、日志和公开提交。
-4. 浏览器端认证、Gitee Token 和 OSS 密钥最终对用户可见，只能用于明确接受风险的原型环境。
+3. 禁止把 Token、密码或私有配置硬编码到源码、示例、日志和公开提交。
+4. 浏览器端访问认证与接口 Bearer Token 对前端运行环境可见，只能注入授权范围内使用的凭证。
 5. 修改 `.env` 后必须重启开发服务或重新构建；运行中的 Vite 不保证重新注入。
 
 ### 8.2 配置结构
@@ -675,19 +672,11 @@ export const runtimeConfig: PrototypeRuntimeConfig = {
     password: runtimeEnv.authPassword,
   },
   collaboration: {
-    provider: runtimeEnv.provider,
-    owner: runtimeEnv.owner,
-    repo: runtimeEnv.repo,
-    remoteBranch: runtimeEnv.remoteBranch,
+    provider: runtimeEnv.provider, // 默认 'rest'；纯离线演示可传 'local'
+    apiBaseUrl: runtimeEnv.apiBaseUrl, // 省略时默认 'https://prototype-core.altimodo.com/api/v1'
     projectId: runtimeEnv.projectId,
     codeBranch: runtimeEnv.codeBranch,
     token: runtimeEnv.token,
-  },
-  oss: {
-    bucket: runtimeEnv.ossBucket,
-    baseUrl: runtimeEnv.ossBaseUrl,
-    accessKeyId: runtimeEnv.ossAccessKeyId,
-    accessKeySecret: runtimeEnv.ossAccessKeySecret,
   },
   tools: { bugDeleteCode: runtimeEnv.bugDeleteCode },
   environment: {
@@ -710,8 +699,7 @@ export const runtimeConfig: PrototypeRuntimeConfig = {
 | 分组 | 完成判定 |
 | --- | --- |
 | `auth` | `enabled` 与账号密码映射正确；未认证显示门禁；正确/错误凭据行为已验证 |
-| `collaboration` | provider、仓库、远端分支、项目和代码分支明确；能读取并写回测试 scope；缓存键隔离正确 |
-| `oss` | 测试图片上传成功，返回 URL 可访问，Bug 中只保存元数据 |
+| `collaboration` | 后端地址、项目、代码分支与 Token 映射正确；能正常读写页面描述/注释/用例/流程/Bug |
 | `tools` | 删除口令读取正确，错误口令不会删除 |
 | `environment.deployment` | 只传布尔存在状态，环境面板显示正确，浏览器包中不含真实部署值 |
 | `versionUpdate` | 当前页面版本与 `version.json.version` 来自同一次构建；旧窗口能发现新版本；刷新后不重复提示 |
@@ -808,24 +796,23 @@ const runtimeConfig: PrototypeRuntimeConfig = {
 - 清单 404、超时或格式错误只记录日志，不阻断原型主流程。
 - 子路径部署时，实际请求地址位于 `runtimeConfig.baseUrl` 下，或由 `manifestUrl` 明确覆盖。
 
-## 9. 本地种子、缓存与 Gitee 的关系
+## 9. 本地种子、缓存与自建后端的关系
 
 ```text
 启动：本地种子 + 当前上下文缓存
                ↓
         有缓存先显示缓存
                ↓
-       Gitee 可读则远端覆盖
+       自建后端可读则覆盖
                ↓
        成功后更新本地缓存
 ```
 
 - 本地种子：随消费者构建发布，供新浏览器和离线场景兜底。
-- localStorage：按域名和协作上下文隔离；页面描述、注释与测试用例按 scope 保存独立 revision，流程按整文件保存，Bug 版本清单和各版本正文各自按整文件保存。缓存状态区分 `synced/pending/stale/error`。
-- Gitee：远端协作启用后的团队真值。
-- JSON 是初始化种子和 AI 编辑载体，不是启用 Gitee 后的第二真值；AI 修改页面描述 JSON 后必须执行同步指令并以远端回读为完成依据。
-- 测试服与正式服显示不一致时，依次比较构建版本、静态种子、`runtimeConfig`、Gitee scope 和各域名缓存。
-- 汇总 manifest 正确不代表每个 scope 文件都存在；关键修改必须逐文件回读。
+- localStorage：按域名和协作上下文隔离；页面描述、注释与测试用例按 scope 缓存，流程与 Bug 按上下文/提报版本缓存，并区分 `synced/pending/stale/error`。
+- 自建后端（REST + SQLite）：默认团队协作真值。
+- JSON 是初始化种子和 AI 编辑载体，不是团队协作后的第二真值；AI 修改页面描述 JSON 后必须执行同步指令并以后端返回成功为完成依据。
+- 测试服与正式服显示不一致时，依次比较构建版本、静态种子、`runtimeConfig`、后端库数据与各域名本地缓存。
 
 ## 10. 升级内核
 
@@ -877,8 +864,8 @@ const runtimeConfig: PrototypeRuntimeConfig = {
 页面注册：完成 / 未完成
 状态与文案：完成 / 不适用 / 未完成
 跳转与流程：完成 / 不适用 / 未完成
-页面描述：本地完成；Gitee 已同步 / 未授权 / 失败
-测试用例：本地完成；Gitee 已同步 / 未授权 / 失败；整体导出已验证 / 未验证
+页面描述：本地完成；自建后端已同步 / 未授权 / 失败
+测试用例：本地完成；自建后端已同步 / 未授权 / 失败；整体导出已验证 / 未验证
 注释与 Bug：完成 / 不适用 / 未完成
 验证命令：<命令与结果>
 运行时回归：<已验证模式>
@@ -890,7 +877,7 @@ Git 状态：未提交 / 已提交 / 已推送
 
 - “文件已经创建”代替页面已注册并可运行。
 - “构建通过”代替交互和流程已回归。
-- “JSON 已修改”代替 Gitee 已同步。
+- “JSON 已修改”代替后端已同步。
 - “manifest 数量正确”代替 scope 文件已验证。
 - “已经推送代码”代替部署或远端协作数据已生效。
 
@@ -907,9 +894,9 @@ Git 状态：未提交 / 已提交 / 已推送
 - [ ] 状态预览不污染真实缓存；长任务在组件重建、重新开始和页面离开后可以正确继续或清理。
 - [ ] 页面/状态描述与真实实现一致。
 - [ ] 测试用例按页面/状态 scope 维护，远端真值和整体导出范围已核对。
-- [ ] 本地种子、缓存和 Gitee 真值的状态已区分报告。
+- [ ] 本地种子、缓存和自建后端真值的状态已区分报告。
 - [ ] 交互、全图、流程、批注和演示模式均按影响范围回归。
-- [ ] 启用的认证、协作、OSS、工具和部署检查逐项验证。
+- [ ] 启用的认证、自建后端协作、工具和部署检查逐项验证。
 - [ ] 已注册业务构建版本，页面版本与 `version.json` 一致，旧窗口升级提示已验证。
 - [ ] 消费者类型检查、校验和构建通过。
 - [ ] 仓库不包含意外 Secret、构建产物、日志或无关改动。

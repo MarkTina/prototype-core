@@ -1,7 +1,38 @@
 import type { CollaborationCacheEntry, CollaborationCacheSnapshot, CollaborationDataKind, DataSource, ScopedCollaborationCacheSnapshot } from '../types/prototype'
 
-import { jsonValuesEqual } from './giteeContents.mjs'
-export { collaborationBranchKey, jsonValuesEqual, selectGiteeFileResponse } from './giteeContents.mjs'
+export class CollaborationConflictError extends Error {
+  constructor(message = '远端已有更新，请刷新后重试或放弃本地草稿') {
+    super(message)
+    this.name = 'CollaborationConflictError'
+  }
+}
+
+export function collaborationBranchKey(branch: string): string {
+  if (branch === 'main') return 'main'
+  let hash = 2166136261
+  for (const character of branch) {
+    hash ^= character.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 16777619)
+  }
+  const slug = branch.normalize('NFKD').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'branch'
+  return `${slug}-${(hash >>> 0).toString(16).padStart(8, '0')}`
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item) ?? 'null').join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+export function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  return stableJson(left) === stableJson(right)
+}
 
 export function collaborationCacheKey(scopeParts: string[], kind: CollaborationDataKind | string) {
   return `prototype-collaboration:v2:${scopeParts.map(encodeURIComponent).join(':')}:${kind}`

@@ -190,8 +190,8 @@ test('远端 Bug 数据兼容旧单归属并支持多归属', () => {
 })
 
 test('远端不可用、文件缺失或数据无效时中止导出', () => {
-  assert.throws(() => requireRemoteBugsForExport(null, false), /未启用 Gitee/)
-  assert.throws(() => requireRemoteBugsForExport(null), /文件不存在/)
+  assert.throws(() => requireRemoteBugsForExport(null, false), /本地演示模式/)
+  assert.throws(() => requireRemoteBugsForExport(null), /Bug 数据不存在/)
   assert.throws(() => requireRemoteBugsForExport({ value: [{} as ProductBug], sha: 'bad', exists: true, legacy: false }), /无效记录/)
   assert.throws(() => requireRemoteBugsForExport({
     value: [bug({ attachments: [{} as ProductBugAttachment] })],

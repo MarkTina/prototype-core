@@ -103,7 +103,7 @@ const visibleCases = computed(() => {
 })
 const isDirty = computed(() => editorVisible.value && JSON.stringify(draft) !== initialDraftJson.value)
 const sourceLabel = computed(() => {
-  const source = sourceState.value.source === 'rest' ? '云端接口' : sourceState.value.source === 'gitee' ? 'Gitee' : sourceState.value.source === 'local-cache' ? '本地缓存' : 'JSON 种子'
+  const source = sourceState.value.source === 'rest' ? '自建后端' : sourceState.value.source === 'local-cache' ? '本地缓存' : 'JSON 种子'
   const status = sourceState.value.status === 'syncing' ? '同步中' : sourceState.value.status === 'conflict' ? '冲突' : sourceState.value.status === 'error' ? '失败' : sourceState.value.source === 'local-cache' ? '待同步' : '已就绪'
   return `${source} · ${status}`
 })
@@ -237,7 +237,7 @@ watch(allScopes, (options) => {
 }, { immediate: true })
 onMounted(async () => {
   window.addEventListener('beforeunload', beforeUnload)
-  await initializeTestCases(props.authorName.trim() || '初始化工具')
+  await initializeTestCases()
   const requestedScopeId = testCaseScopeId(props.currentScreenId, props.currentStateId)
   const targetScope = scopes(props.lang).find((scope) => scope.id === requestedScopeId) ?? scopes(props.lang)[0]
   if (targetScope) await selectTestCaseScope(targetScope.screenId, targetScope.stateId)

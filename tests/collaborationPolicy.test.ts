@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { collaborationBranchKey, collaborationCacheKey, createSerialQueue, jsonValuesEqual, remoteInitializationDecision, selectGiteeFileResponse, selectLocalFallback, shouldDeferRemoteRefresh, upsertScopedCache, withoutScopedCache } from '../src/prototype/collaborationPolicy.ts'
+import { CollaborationConflictError, collaborationBranchKey, collaborationCacheKey, createSerialQueue, jsonValuesEqual, remoteInitializationDecision, selectLocalFallback, shouldDeferRemoteRefresh, upsertScopedCache, withoutScopedCache } from '../src/prototype/collaborationPolicy.ts'
 import { assertUniqueBugIds, bugIdExists, nextBugId, normalizeBugId } from '../src/tools/bugs/bugPolicy.ts'
 
 test('主分支使用稳定目录，功能分支不会互相碰撞', () => {
@@ -10,10 +10,10 @@ test('主分支使用稳定目录，功能分支不会互相碰撞', () => {
 })
 
 test('缓存键按代码分支和数据类型隔离', () => {
-  const main = collaborationCacheKey(['gitee', 'owner', 'repo', 'master', 'project', 'main'], 'annotations')
-  const feature = collaborationCacheKey(['gitee', 'owner', 'repo', 'master', 'project', 'feature'], 'annotations')
-  const flows = collaborationCacheKey(['gitee', 'owner', 'repo', 'master', 'project', 'main'], 'flows')
-  const testCases = collaborationCacheKey(['gitee', 'owner', 'repo', 'master', 'project', 'main'], 'testCases')
+  const main = collaborationCacheKey(['rest', 'https://prototype-core.altimodo.com/api/v1', 'project', 'main'], 'annotations')
+  const feature = collaborationCacheKey(['rest', 'https://prototype-core.altimodo.com/api/v1', 'project', 'feature'], 'annotations')
+  const flows = collaborationCacheKey(['rest', 'https://prototype-core.altimodo.com/api/v1', 'project', 'main'], 'flows')
+  const testCases = collaborationCacheKey(['rest', 'https://prototype-core.altimodo.com/api/v1', 'project', 'main'], 'testCases')
   assert.notEqual(main, feature)
   assert.notEqual(main, flows)
   assert.notEqual(main, testCases)
@@ -36,11 +36,11 @@ test('轮询在编辑期间延迟覆盖', () => {
 
 test('页面描述缓存按 scope 保存独立 revision，并可精确删除', () => {
   const empty = { schemaVersion: 3 as const, scopes: {} }
-  const home = { value: { screenId: 'home' }, revision: 'sha-home', cachedAt: '', lastRemoteSyncAt: '', status: 'synced' as const }
-  const detail = { value: { screenId: 'detail', stateId: 'empty' }, revision: 'sha-detail', cachedAt: '', lastRemoteSyncAt: null, status: 'pending' as const }
+  const home = { value: { screenId: 'home' }, revision: '1', cachedAt: '', lastRemoteSyncAt: '', status: 'synced' as const }
+  const detail = { value: { screenId: 'detail', stateId: 'empty' }, revision: '2', cachedAt: '', lastRemoteSyncAt: null, status: 'pending' as const }
   const snapshot = upsertScopedCache(upsertScopedCache(empty, 'home', home), 'detail__empty', detail)
-  assert.equal(snapshot.scopes.home.revision, 'sha-home')
-  assert.equal(snapshot.scopes.detail__empty.revision, 'sha-detail')
+  assert.equal(snapshot.scopes.home.revision, '1')
+  assert.equal(snapshot.scopes.detail__empty.revision, '2')
   assert.equal(snapshot.scopes.detail__empty.status, 'pending')
   assert.equal(withoutScopedCache(snapshot, 'home').scopes.home, undefined)
 })
@@ -70,10 +70,10 @@ test('JSON 内容比较忽略对象键顺序，但保留数组顺序和字段差
   assert.equal(jsonValuesEqual({ screenId: 'home' }, { screenId: 'home', title: '' }), false)
 })
 
-test('按 Gitee 官方 Content 数组结构解析文件与缺失状态', () => {
-  assert.equal(selectGiteeFileResponse([], 'a/b.json'), null)
-  assert.deepEqual(selectGiteeFileResponse([{ type: 'file', path: 'a/b.json', content: 'e30=', sha: 'abc' }], 'a/b.json'), { type: 'file', path: 'a/b.json', content: 'e30=', sha: 'abc' })
-  assert.equal(selectGiteeFileResponse([{ type: 'dir', path: 'a', name: 'a' }], 'a/b.json'), null)
+test('冲突异常实例保留标准名称和默认提示', () => {
+  const err = new CollaborationConflictError()
+  assert.equal(err.name, 'CollaborationConflictError')
+  assert.match(err.message, /远端已有更新/)
 })
 
 test('Bug 编号始终根据最新远端集合继续递增', () => {

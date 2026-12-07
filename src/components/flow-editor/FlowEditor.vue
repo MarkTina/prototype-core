@@ -195,7 +195,7 @@ function runFlowAction(
   })
 }
 const handleSave = () => runFlowAction(savingToSession, (f, d) => emit('save', f, d), '保存成功，流程模式已更新', '保存失败，已保留当前编辑')
-const handlePush = () => props.canPushRemote && runFlowAction(pushingToRemote, (f, d) => emit('push', f, d), '已推送到 Gitee，流程模式已更新', '推送失败，本地编辑已保留')
+const handlePush = () => props.canPushRemote && runFlowAction(pushingToRemote, (f, d) => emit('push', f, d), '已推送到自建后端，流程模式已更新', '推送失败，本地编辑已保留')
 function handleExport() {
   try {
     emit('export', cloneFlows(editableFlows.value))
@@ -220,7 +220,7 @@ function handleExport() {
       </Transition>
       <div class="flex items-center gap-2">
         <button class="pc-tool-button pc-primary" :disabled="savingToSession" @click="handleSave"><Save class="h-4 w-4" />{{ savingToSession ? '保存中…' : '保存到当前会话' }}</button>
-        <button class="pc-tool-button" :disabled="pushingToRemote || !canPushRemote" :title="canPushRemote ? '推送到当前代码分支的 Gitee 流程文件' : 'Gitee 未配置或当前代码分支不可识别'" @click="handlePush"><CloudUpload class="h-4 w-4" />{{ pushingToRemote ? '推送中…' : '推送到 Gitee' }}</button>
+        <button class="pc-tool-button" :disabled="pushingToRemote || !canPushRemote" :title="canPushRemote ? '推送到当前代码分支的自建后端流程数据' : '当前为本地演示模式，未连接自建后端'" @click="handlePush"><CloudUpload class="h-4 w-4" />{{ pushingToRemote ? '推送中…' : '推送到后端' }}</button>
         <button class="pc-tool-button" @click="handleExport"><Download class="h-4 w-4" />导出 JSON</button>
         <button class="pc-tool-button" aria-label="关闭流程编排" @click="emit('close')"><X class="h-4 w-4" /></button>
       </div>

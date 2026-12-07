@@ -92,10 +92,10 @@ const issues = computed(() => {
   }
   list.push({
     tone: 'success',
-    title: props.annotationRemoteReady ? '健康面板使用云端 manifest 统计页面描述' : '健康面板当前使用本地兜底结果',
+    title: props.annotationRemoteReady ? '健康面板使用自建后端 manifest 统计页面描述' : '健康面板当前使用本地兜底结果',
     detail: props.annotationRemoteReady
-      ? '页面描述覆盖率来自 page-descriptions/manifest.json；注释数量来自注释 manifest；全量云端文件校验请运行 pnpm validate:remote。'
-      : '当前未启用云端协作配置；pnpm validate 只检查本地兜底资料，pnpm validate:remote 才会主动读取 Gitee。',
+      ? '页面描述覆盖率来自自建后端 manifest；注释数量来自注释 manifest；全量核对请同步检查后端资料。'
+      : '当前处于本地演示模式；仅展示本地静态种子与浏览器缓存统计。',
   })
   return list
 })
@@ -107,7 +107,7 @@ const issues = computed(() => {
       <div class="prototype-health-head">
         <div>
           <p>原型健康检查</p>
-          <span>页面描述覆盖率优先读取云端 manifest；云端文件全量检查请运行 pnpm validate:remote</span>
+          <span>页面描述覆盖率优先读取自建后端 manifest</span>
         </div>
         <button type="button" aria-label="关闭健康检查" @click="emit('close')">×</button>
       </div>

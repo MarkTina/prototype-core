@@ -38,7 +38,7 @@
     "check:design": "node scripts/check-workbench-design.mjs",
     "typecheck": "vue-tsc --noEmit",
     "check": "pnpm check:architecture && pnpm check:design && pnpm typecheck",
-    "test": "node --experimental-strip-types --test tests/annotationPosition.test.ts tests/collaborationPolicy.test.ts tests/versionUpdate.test.ts tests/testCases.test.ts tests/bugsExport.test.ts tests/coreCopy.test.ts tests/personNameMemory.test.ts tests/giteeContents.test.mjs tests/syncPageDescriptions.test.mjs tests/storageIntegration.test.mjs tests/repoGuards.test.mjs",
+    "test": "node --experimental-strip-types --test tests/annotationPosition.test.ts tests/collaborationPolicy.test.ts tests/versionUpdate.test.ts tests/testCases.test.ts tests/bugsExport.test.ts tests/coreCopy.test.ts tests/personNameMemory.test.ts tests/syncPageDescriptions.test.mjs tests/storageIntegration.test.mjs tests/repoGuards.test.mjs",
     "build:core": "vite build",
     "build:example": "pnpm --dir examples/basic build",
     "build": "pnpm check && pnpm test && pnpm build:core && pnpm build:example",

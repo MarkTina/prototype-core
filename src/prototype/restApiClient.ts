@@ -9,7 +9,7 @@ import type {
 import type { BugReportVersion } from '../tools/bugs/bugPolicy'
 import type { ProductBug, ProductBugAttachment } from '../tools/bugs/types'
 import { getCollaborationContext } from './collaborationStore'
-import { CollaborationConflictError } from './giteeContents.mjs'
+import { CollaborationConflictError } from './collaborationPolicy'
 
 interface ApiEnvelope<T> {
   ok: boolean
@@ -280,18 +280,28 @@ export async function restGetTestCasesManifest(): Promise<AnnotationManifest> {
   return requestRestApi<AnnotationManifest>(`${branchBasePath()}/test-cases/manifest`)
 }
 
-export async function restListTestCases(scopeId?: string): Promise<{ value: PrototypeTestCase[]; sha: string; legacy: boolean }> {
+export async function restListTestCases(
+  scopeId?: string,
+): Promise<{ value: PrototypeTestCase[]; sha: string; legacy: boolean; revisions: Record<string, number> }> {
   const query = scopeId ? `?scopeId=${encodeURIComponent(scopeId)}` : ''
   const data = await requestRestApi<{ items: RestTestCase[] }>(`${branchBasePath()}/test-cases${query}`)
+  const revisions: Record<string, number> = {}
   const items = (data.items ?? []).map((item) => {
     if (typeof item.revision === 'number') {
-      testCaseRevisions.set(recordKey('tc', '', item.id), item.revision)
+      revisions[item.id] = item.revision
     }
     const { revision: _rev, ...clean } = item
     return clean as PrototypeTestCase
   })
   const revSummary = (data.items ?? []).map((item) => `${item.id}:${item.revision ?? 0}`).join(',')
-  return { value: items, sha: revSummary, legacy: false }
+  return { value: items, sha: revSummary, legacy: false, revisions }
+}
+
+/** 仅在响应未被编辑态或更新请求淘汰后，才提交服务端基线版本号。 */
+export function commitRestTestCaseRevisions(revisions: Record<string, number>) {
+  Object.entries(revisions).forEach(([id, rev]) => {
+    testCaseRevisions.set(recordKey('tc', '', id), rev)
+  })
 }
 
 export async function restCreateTestCase(item: PrototypeTestCase, authorName: string): Promise<PrototypeTestCase> {

@@ -141,7 +141,7 @@ const {
   exportAnnotations,
   saveCurrentPageDescription,
   saveCurrentPageDescriptionToCache,
-  pushPageDescriptionSourceToGitee,
+  pushPageDescriptionSourceToRemote,
   selectPageDescriptionSource,
   exportPageDescriptions,
   annotationPointStyle,
@@ -158,7 +158,7 @@ const {
   overviewColumns,
 } = usePrototypeContext()
 
-const { saveFlowsToSession, pushFlowsToGitee, exportFlows } = useFlowEditorContext()
+const { saveFlowsToSession, pushFlowsToRemote, exportFlows } = useFlowEditorContext()
 const { unresolvedBugCount, initializeBugs } = useProductBugs()
 const { initializeTestCases, refreshTestCases, sourceState: testCaseSourceState } = useTestCases()
 
@@ -169,8 +169,7 @@ const tabBarItems = computed(() =>
 )
 
 const collaborationSourceNames: Record<DataSource, string> = {
-  gitee: 'Gitee',
-  rest: '云端接口',
+  rest: '自建后端',
   'local-cache': '缓存',
   'local-seed': '种子',
 }
@@ -313,7 +312,7 @@ function startAuthenticatedApp() {
   if (!prototypeInitialized.value) {
     void initializePrototype().then(startCollaborationPolling)
     void initializeBugs()
-    void initializeTestCases(annotationAuthorName.value.trim() || '初始化工具')
+    void initializeTestCases()
     prototypeInitialized.value = true
   }
   void checkLatestCoreVersion()
@@ -491,15 +490,13 @@ function handlePageDescriptionCacheSave() {
 async function handlePageDescriptionSourcePush() {
   if (pageDescriptionSelectedSource.value === remoteSource) return
   const scopeId = prototypeScopeId(currentScreen.value, activePrototypeStateId.value)
-  const branchKey = collaborationContext.branchKey || '未知分支'
-  const path = collaborationContext.provider === 'rest'
-    ? `${collaborationContext.apiBaseUrl}/projects/${collaborationContext.projectId}/branches/${branchKey}/page-descriptions/${scopeId}`
-    : `projects/${collaborationContext.projectId}/branches/${branchKey}/page-descriptions/${scopeId}.json`
+  const branchKey = collaborationContext.branchKey || 'main'
+  const path = `${collaborationContext.apiBaseUrl}/projects/${collaborationContext.projectId}/branches/${branchKey}/page-descriptions/${scopeId}`
   const sourceLabel = pageDescriptionSelectedSource.value === 'local-cache' ? '本地缓存' : 'JSON'
   const confirmed = window.confirm(`将${sourceLabel}中的当前页面描述覆盖推送到${remoteSourceLabel}？\n\nScope：${scopeId}\n目标：${path}`)
   if (!confirmed) return
   pageDescriptionActionNotice.value = '正在推送并回读验证...'
-  const saved = await pushPageDescriptionSourceToGitee(pageDescriptionSelectedSource.value)
+  const saved = await pushPageDescriptionSourceToRemote(pageDescriptionSelectedSource.value)
   pageDescriptionActionNotice.value = saved ? `已推送${remoteSourceLabel}，并完成回读验证。` : collaborationSources.value.pageDescriptions.message || '推送失败。'
 }
 
@@ -507,8 +504,8 @@ function handleFlowSave(flows: Parameters<typeof saveFlowsToSession>[0], done: (
   done(saveFlowsToSession(flows))
 }
 
-async function handleFlowPush(flows: Parameters<typeof pushFlowsToGitee>[0], done: (success: boolean) => void) {
-  done(await pushFlowsToGitee(flows))
+async function handleFlowPush(flows: Parameters<typeof pushFlowsToRemote>[0], done: (success: boolean) => void) {
+  done(await pushFlowsToRemote(flows))
 }
 
 function clearAnnotationHoldTimer() {

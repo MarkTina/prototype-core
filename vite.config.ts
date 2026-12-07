@@ -17,7 +17,7 @@ export default defineConfig({
   },
   build: {
     lib: {
-      entry: { index: 'src/core/index.ts', giteeContents: 'src/prototype/giteeContents.mjs' },
+      entry: { index: 'src/core/index.ts' },
       formats: ['es'],
       fileName: (_format, entryName) => `${entryName}.js`,
       cssFileName: 'style',

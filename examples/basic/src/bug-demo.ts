@@ -4,7 +4,7 @@ import mobileScreenshot from './bug-demo-mobile.svg?url'
 export const bugDemoProjectId = 'prototype-core-bug-demo'
 
 export function seedBugDemo() {
-  const cacheKey = `prototype-collaboration:v2:local:none:none:master:${bugDemoProjectId}:unknown:bugs`
+  const cacheKey = `prototype-collaboration:v2:local:${bugDemoProjectId}:main:bugs`
   const demoBug = {
     status: '待处理',
     reporterName: '本地演示',

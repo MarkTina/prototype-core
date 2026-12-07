@@ -7,20 +7,14 @@ import {
 } from '@lucide/vue'
 
 import {
-  annotationRemoteEnabled,
   CollaborationConflictError,
-  ensureRemoteData,
-  ensureRemoteInitializationMarker,
   loadRemoteAnnotationManifest,
   loadRemoteFlows,
   loadRemotePageDescription,
   loadRemotePageDescriptionManifest,
   loadRemoteScreenAnnotations,
-  saveRemoteAnnotationManifest,
   saveRemotePageDescription,
-  saveRemotePageDescriptionManifest,
   saveRemoteFlows,
-  updateRemoteScreenAnnotations,
   type AnnotationOperation,
 } from './annotationClient'
 import {
@@ -33,8 +27,8 @@ import {
   writeCollaborationCache,
   writeScopedCollaborationCache,
 } from './collaborationStore'
-import { jsonValuesEqual, selectLocalFallback } from './collaborationPolicy'
-import { buildScopedManifest, markScopedRefreshError, syncAndVerifyScopeManifest } from './scopedSync'
+import { selectLocalFallback } from './collaborationPolicy'
+import { markScopedRefreshError } from './scopedSync'
 import { usePanZoom } from './usePanZoom'
 import { annotationPositionFromClientPoint } from './annotationPosition'
 import { getPrototypeProduct, getPrototypeRuntime } from '../core/productAdapter'
@@ -128,9 +122,12 @@ Object.entries(states).forEach(([screenId, options]) => {
   if (options.length) screenStateMap[screenId] = options[0].id
 })
 const activeCollaborationTab = ref<'annotations' | 'pageDescription'>('annotations')
-const annotationRemoteReady = ref(annotationRemoteEnabled)
+const collaborationContext = getCollaborationContext()
+const remoteSource: DataSource = 'rest'
+const remoteSourceLabel = '自建后端'
+const annotationRemoteReady = ref(collaborationContext.remoteReadable)
 const annotationSyncStatus = ref<'idle' | 'syncing' | 'success' | 'error'>('idle')
-const annotationSyncLabel = ref(annotationRemoteEnabled ? '云端协作已启用' : '本地兜底模式')
+const annotationSyncLabel = ref(collaborationContext.remoteReadable ? '自建后端协作已启用' : collaborationContext.unavailableReason)
 const annotationAuthorName = currentUserName
 const annotationPollingIntervalSeconds = ref(DEFAULT_ANNOTATION_POLLING_INTERVAL_SECONDS)
 const annotationPollingIntervalInput = ref(String(DEFAULT_ANNOTATION_POLLING_INTERVAL_SECONDS))
@@ -151,7 +148,6 @@ const pageDescriptionManifest = ref<AnnotationManifest | null>(null)
 const pageDescriptionSelectedSource = ref<DataSource>('local-seed')
 const pageDescriptionSourceSelectionTouched = ref(false)
 const pageDescriptionSourceValues = ref<Record<DataSource, Record<string, PrototypePageDescription>>>({
-  gitee: {},
   rest: {},
   'local-cache': {},
   'local-seed': {},
@@ -181,10 +177,6 @@ const showAnnotationTimer = ref<number | null>(null)
 
 const screens: ScreenMeta[] = pages
 
-const collaborationContext = getCollaborationContext()
-const isRestProvider = collaborationContext.provider === 'rest'
-const remoteSource: DataSource = isRestProvider ? 'rest' : 'gitee'
-const remoteSourceLabel = isRestProvider ? '云端接口' : 'Gitee'
 const localFlowDraftDirty = ref(readCollaborationCache<MainFlow[]>('flows')?.status === 'pending')
 
 function setLocalFlowDraftDirty(dirty: boolean) {
@@ -198,7 +190,7 @@ const collaborationSourceLabel = computed(() => {
   const sources = new Set(states.map((state) => state.source))
   if (sources.size > 1) return '混合来源'
   const source = states[0]?.source
-  return source === 'rest' ? '云端接口' : source === 'gitee' ? 'Gitee' : source === 'local-cache' ? '本地缓存' : '本地种子'
+  return source === 'rest' ? '自建后端' : source === 'local-cache' ? '本地缓存' : '本地种子'
 })
 const collaborationSourceTone = computed(() => {
   const states = Object.values(collaborationSources.value)
@@ -263,18 +255,6 @@ function setCollaborationEditing(kind: CollaborationDataKind, editing: boolean) 
 function beginRefresh(kind: CollaborationDataKind, scopeId?: string) {
   const version = ++refreshVersions[kind]
   return () => version === refreshVersions[kind] && !collaborationEditing.value[kind] && (scopeId === undefined || scopeId === currentAnnotationScopeId())
-}
-
-function pageDescriptionEntry(value: PrototypePageDescription, updatedAt = new Date().toISOString()) {
-  return value.highlighted === true ? { count: 1, updatedAt, highlighted: true, highlightColor: value.highlightColor ?? '#ef4444' } : { count: 1, updatedAt }
-}
-
-function pageDescriptionIndexMatches(manifest: AnnotationManifest | null | undefined, value: PrototypePageDescription) {
-  const id = annotationScopeId(value.screenId, value.stateId)
-  const entry = manifest?.scopes?.[id]
-  if (!entry || manifest?.projectId !== collaborationContext.projectId) return false
-  const count = Object.entries(manifest.scopes ?? {}).reduce((sum, [scope, item]) => sum + (scope === value.screenId || scope.startsWith(`${value.screenId}__`) ? item.count : 0), 0)
-  return jsonValuesEqual({ ...entry, updatedAt: '' }, pageDescriptionEntry(value, '')) && manifest.screens[value.screenId]?.count === count
 }
 
 function productText(key: string, fallback = key) {
@@ -665,7 +645,6 @@ async function initializePrototype() {
   annotations.value = annotationFallback.value
   pageDescriptions.value = descriptionFallback.value
   pageDescriptionSourceValues.value = {
-    gitee: {},
     rest: {},
     'local-cache': pageDescriptionsByScope(cachedDescriptions),
     'local-seed': pageDescriptionsByScope(seeds.pageDescriptions),
@@ -697,27 +676,16 @@ watch([currentScreen, activePrototypeStateId], () => {
 
 function updateManifestCount(screenId: string, stateId: string | undefined, count: number) {
   const scopeId = annotationScopeId(screenId, stateId)
-  annotationManifest.value = buildScopedManifest(
-    annotationManifest.value,
-    collaborationContext.projectId,
-    screenId,
-    scopeId,
-    { count },
-    annotationScopeIdsByScreen(screenId),
-  )
-}
-
-function updatePageDescriptionManifest(screenId: string, stateId: string | undefined, count: number, highlighted?: boolean, highlightColor?: string) {
-  const scopeId = annotationScopeId(screenId, stateId)
-  const entry = highlighted === true ? { count, highlighted: true, highlightColor: highlightColor ?? '#ef4444' } : { count }
-  pageDescriptionManifest.value = buildScopedManifest(
-    pageDescriptionManifest.value,
-    collaborationContext.projectId,
-    screenId,
-    scopeId,
-    entry,
-    annotationScopeIdsByScreen(screenId),
-  )
+  const now = new Date().toISOString()
+  const base = annotationManifest.value ?? { projectId: collaborationContext.projectId, updatedAt: now, scopes: {}, screens: {} }
+  const scopes = { ...(base.scopes ?? {}), [scopeId]: { count, updatedAt: now } }
+  const total = annotationScopeIdsByScreen(screenId).reduce((sum, id) => sum + (scopes[id]?.count ?? 0), 0)
+  annotationManifest.value = {
+    ...base,
+    scopes,
+    screens: { ...base.screens, [screenId]: { count: total, updatedAt: now } },
+    updatedAt: now,
+  }
 }
 
 async function refreshPrototypeAnnotations(fromPolling = false) {
@@ -736,14 +704,14 @@ async function refreshPrototypeAnnotations(fromPolling = false) {
       setCollaborationSource('annotations', 'local-cache', 'idle', '本地注释待推送，已保留草稿')
       return
     }
-    if (!remote && manifest?.value.scopes?.[scopeId]) throw new Error('Gitee 当前注释文件不存在')
+    if (!remote && manifest?.value.scopes?.[scopeId]) throw new Error('自建后端当前注释不存在')
     const next = remote ? normalizeAnnotations(remote.value).map((item) => ({ ...item, screenId, stateId })) : []
     const syncedAt = new Date().toISOString()
     rememberRemoteRevision('annotations', remote?.sha ?? null, fromPolling, '注释', scopeId)
     // 读取到空远端也保存空快照，避免下次启动把旧 JSON 当成最新数据。
     writeScopedCollaborationCache('annotations', scopeId, next, remote?.sha ?? null, syncedAt, 'synced')
     annotations.value = [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), ...next]
-    setCollaborationSource('annotations', remoteSource, 'success', remote?.legacy ? '已读取主分支旧目录' : '', syncedAt)
+    setCollaborationSource('annotations', remoteSource, 'success', '', syncedAt)
     annotationSyncStatus.value = 'success'
     annotationSyncLabel.value = '注释已同步'
   } catch (error) {
@@ -766,7 +734,7 @@ async function refreshPageDescriptions(fromPolling = false) {
     const [manifest, remote] = await Promise.all([loadRemotePageDescriptionManifest(), loadRemotePageDescription(scopeId)])
     if (!mayApply()) return
     pageDescriptionManifest.value = manifest?.value ?? null
-    if (!remote && manifest?.value.scopes?.[scopeId]) throw new Error('Gitee 当前页面描述不存在')
+    if (!remote && manifest?.value.scopes?.[scopeId]) throw new Error('自建后端当前页面描述不存在')
     const value = remote ? normalizePageDescriptions([{ ...remote.value, screenId, stateId }])[0] : null
     if (remote && !value) throw new Error(`${remoteSourceLabel} 页面描述回读内容无效`)
     setPageDescriptionSourceValue(remoteSource, scopeId, value)
@@ -782,7 +750,7 @@ async function refreshPageDescriptions(fromPolling = false) {
     pageDescriptions.value = [...pageDescriptions.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), ...(value ? [value] : [])]
     if (!pageDescriptionSourceSelectionTouched.value) pageDescriptionSelectedSource.value = remoteSource
     syncPageDescriptionEditor()
-    setCollaborationSource('pageDescriptions', remoteSource, 'success', remote?.legacy ? '已读取主分支旧目录' : '', syncedAt)
+    setCollaborationSource('pageDescriptions', remoteSource, 'success', '', syncedAt)
     annotationSyncStatus.value = 'success'
     annotationSyncLabel.value = '页面说明已同步'
   } catch (error) {
@@ -800,7 +768,7 @@ async function refreshFlows(fromPolling = false) {
   setLocalFlowDraftDirty(cached?.status === 'pending')
   if (localFlowDraftDirty.value) {
     mainFlows.value = cached?.value ?? mainFlows.value
-    setCollaborationSource('flows', 'local-cache', 'idle', '存在未推送到 Gitee 的本地流程')
+    setCollaborationSource('flows', 'local-cache', 'idle', '存在未推送到自建后端的本地流程')
     return
   }
   const mayApply = beginRefresh('flows')
@@ -835,97 +803,34 @@ async function initializeRemoteCollaborationData() {
   collaborationBootstrapStatus.value = 'running'
   collaborationBootstrapMessage.value = ''
   collaborationBootstrapProgress.value = { current: 0, total: 1, label: '检查初始化状态' }
-  if (isRestProvider) {
-    try {
-      const seedCases = normalizeTestCases(await loadLocalJson<unknown>('test-cases.json', []))
-      const res = await restInitialize({
-        codeBranch: collaborationContext.codeBranch,
-        authorName: author,
-        pageDescriptions: localSeeds.pageDescriptions,
-        annotations: localSeeds.annotations,
-        testCases: seedCases,
-        flows: { version: '1.0.0', flows: localSeeds.flows },
-      })
-      const created = res.summary.pageDescriptions.created
-        + res.summary.annotations.created
-        + res.summary.testCases.created
-        + (res.summary.flows === 'created' ? 1 : 0)
-      const skipped = res.summary.pageDescriptions.unchanged + res.summary.pageDescriptions.protected
-        + res.summary.annotations.unchanged + res.summary.annotations.protected
-        + res.summary.testCases.unchanged + res.summary.testCases.protected
-        + (res.summary.flows === 'created' ? 0 : 1)
-      collaborationBootstrapProgress.value = { current: 1, total: 1, label: '初始化完成' }
-      collaborationBootstrapStatus.value = 'success'
-      collaborationBootstrapMessage.value = created
-        ? `初始化成功：新建 ${created}，跳过 ${skipped}`
-        : `远端已初始化：未重复创建，检查 ${skipped}`
-      await Promise.all([refreshAllCollaborationData(false), useTestCases().refreshTestCases(false)])
-    } catch (error) {
-      collaborationBootstrapStatus.value = 'partial'
-      collaborationBootstrapMessage.value = error instanceof Error ? error.message : '初始化失败'
-    }
-    return
+  try {
+    const seedCases = normalizeTestCases(await loadLocalJson<unknown>('test-cases.json', []))
+    const res = await restInitialize({
+      codeBranch: collaborationContext.codeBranch,
+      authorName: author,
+      pageDescriptions: localSeeds.pageDescriptions,
+      annotations: localSeeds.annotations,
+      testCases: seedCases,
+      flows: { version: '1.0.0', flows: localSeeds.flows },
+    })
+    const created = res.summary.pageDescriptions.created
+      + res.summary.annotations.created
+      + res.summary.testCases.created
+      + (res.summary.flows === 'created' ? 1 : 0)
+    const skipped = res.summary.pageDescriptions.unchanged + res.summary.pageDescriptions.protected
+      + res.summary.annotations.unchanged + res.summary.annotations.protected
+      + res.summary.testCases.unchanged + res.summary.testCases.protected
+      + (res.summary.flows === 'created' ? 0 : 1)
+    collaborationBootstrapProgress.value = { current: 1, total: 1, label: '初始化完成' }
+    collaborationBootstrapStatus.value = 'success'
+    collaborationBootstrapMessage.value = created
+      ? `初始化成功：新建 ${created}，跳过 ${skipped}`
+      : `远端已初始化：未重复创建，检查 ${skipped}`
+    await Promise.all([refreshAllCollaborationData(false), useTestCases().refreshTestCases(false)])
+  } catch (error) {
+    collaborationBootstrapStatus.value = 'partial'
+    collaborationBootstrapMessage.value = error instanceof Error ? error.message : '初始化失败'
   }
-  const tasks: Array<{ label: string; run: () => Promise<'created' | 'unchanged' | 'protected'> }> = []
-  const annotationGroups = new Map<string, PrototypeAnnotation[]>()
-  localSeeds.annotations.forEach((annotation) => {
-    const id = annotationScopeId(annotation.screenId, annotation.stateId)
-    annotationGroups.set(id, [...(annotationGroups.get(id) ?? []), annotation])
-  })
-  annotationGroups.forEach((value, id) => tasks.push({ label: `注释：${id}`, run: async () => {
-    const result = await ensureRemoteData('annotations', id, value, author)
-    const remote = await loadRemoteScreenAnnotations(id)
-    if (!remote || !Array.isArray(remote.value)) throw new Error('注释初始化回读无效')
-    const entry = { count: remote.value.length, updatedAt: new Date().toISOString() }
-    await saveRemoteAnnotationManifest({ projectId: collaborationContext.projectId, updatedAt: entry.updatedAt, scopes: { [id]: entry }, screens: {} }, author, id)
-    return result
-  } }))
-  tasks.push({ label: '注释索引', run: () => ensureRemoteData('annotations', undefined, { projectId: collaborationContext.projectId, updatedAt: new Date().toISOString(), scopes: {}, screens: {} }, author) })
-  localSeeds.pageDescriptions.forEach((description) => {
-    const id = annotationScopeId(description.screenId, description.stateId)
-    tasks.push({ label: `页面描述：${id}`, run: async () => {
-      const result = await ensureRemoteData('pageDescriptions', id, description, author)
-      const remote = await loadRemotePageDescription(id)
-      if (!remote) throw new Error('页面描述初始化回读无效')
-      const entry = pageDescriptionEntry(remote.value)
-      await saveRemotePageDescriptionManifest({ projectId: collaborationContext.projectId, updatedAt: entry.updatedAt, scopes: { [id]: entry }, screens: {} }, author, id)
-      return result
-    } })
-  })
-  tasks.push({ label: '页面描述索引', run: () => ensureRemoteData('pageDescriptions', undefined, { projectId: collaborationContext.projectId, updatedAt: new Date().toISOString(), scopes: {}, screens: {} }, author) })
-  tasks.push({ label: '流程', run: () => ensureRemoteData('flows', undefined, { version: '1.0.0', flows: localSeeds.flows }, author) })
-  tasks.push({ label: '测试用例', run: async () => { await useTestCases().initializeRemoteTestCaseData(author); return 'unchanged' } })
-
-  collaborationBootstrapProgress.value = { current: 0, total: tasks.length + 1, label: '' }
-  const counts = { created: 0, unchanged: 0, protected: 0, failed: 0 }
-  for (const task of tasks) {
-    collaborationBootstrapProgress.value = { ...collaborationBootstrapProgress.value, label: task.label }
-    try {
-      counts[await task.run()] += 1
-    } catch (error) {
-      counts.failed += 1
-      console.error('❌ [Gitee 初始化] 文件处理失败', { label: task.label, error })
-    } finally {
-      collaborationBootstrapProgress.value = { ...collaborationBootstrapProgress.value, current: collaborationBootstrapProgress.value.current + 1 }
-    }
-  }
-  collaborationBootstrapProgress.value = { ...collaborationBootstrapProgress.value, label: counts.failed ? '存在失败，暂不写完成标记' : '写入初始化完成标记' }
-  if (!counts.failed) {
-    try {
-      counts[await ensureRemoteInitializationMarker({ schemaVersion: 1, branchKey: collaborationContext.branchKey, completedAt: new Date().toISOString(), fileCount: tasks.length }, author)] += 1
-    } catch (error) {
-      counts.failed += 1
-      console.error('❌ [Gitee 初始化] 完成标记写入失败', { error })
-    }
-  }
-  collaborationBootstrapProgress.value = { ...collaborationBootstrapProgress.value, current: collaborationBootstrapProgress.value.current + 1 }
-  collaborationBootstrapStatus.value = counts.failed ? 'partial' : 'success'
-  collaborationBootstrapMessage.value = counts.failed
-    ? `初始化部分完成：新建 ${counts.created}，跳过 ${counts.unchanged + counts.protected}，失败 ${counts.failed}`
-    : counts.created
-      ? `初始化成功：新建 ${counts.created}，跳过 ${counts.unchanged + counts.protected}`
-      : `远端已初始化：未重复创建，检查 ${counts.unchanged + counts.protected}`
-  await refreshAllCollaborationData(false)
 }
 
 function startAnnotationPlacement() {
@@ -989,60 +894,22 @@ function commitAnnotationChangeResult(
 async function submitRemoteAnnotationChange(
   screenId: string,
   stateId: string | undefined,
-  operation: AnnotationOperation,
-  transform: (value: PrototypeAnnotation[]) => PrototypeAnnotation[],
-  restMutation?: (scopeId: string, author: string) => Promise<unknown>,
+  restMutation: (scopeId: string, author: string) => Promise<unknown>,
 ) {
   if (!annotationRemoteReady.value) return null
   refreshVersions.annotations += 1
   const scopeId = annotationScopeId(screenId, stateId)
   const author = annotationAuthorName.value.trim() || '未署名'
-  const baseline = annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === scopeId)
   try {
-    if (isRestProvider && restMutation) {
-      await restMutation(scopeId, author)
-      const [saved, manifest] = await Promise.all([restListAnnotations(scopeId), restGetAnnotationsManifest()])
-      const values = normalizeAnnotations(saved.value).map((item) => ({ ...item, screenId, stateId }))
-      annotationManifest.value = manifest
-      replaceScopeAnnotations(screenId, stateId, values)
-      const syncedAt = new Date().toISOString()
-      writeScopedCollaborationCache('annotations', scopeId, values, saved.sha, syncedAt, 'synced')
-      refreshVersions.annotations += 1
-      setCollaborationSource('annotations', 'rest', 'success', '', syncedAt)
-      return values
-    }
-    const saved = await updateRemoteScreenAnnotations(scopeId, author, operation, transform, baseline)
-    if (!saved) return null
+    await restMutation(scopeId, author)
+    const [saved, manifest] = await Promise.all([restListAnnotations(scopeId), restGetAnnotationsManifest()])
     const values = normalizeAnnotations(saved.value).map((item) => ({ ...item, screenId, stateId }))
-    updateManifestCount(screenId, stateId, values.length)
+    annotationManifest.value = manifest
     replaceScopeAnnotations(screenId, stateId, values)
-    let syncedAt = new Date().toISOString()
-    if (annotationManifest.value) {
-      try {
-        const result = await syncAndVerifyScopeManifest({
-          kind: 'annotations',
-          scopeId,
-          saved,
-          canonical: values,
-          previousLastSyncAt: null,
-          manifest: annotationManifest.value,
-          saveManifest: (next) => saveRemoteAnnotationManifest(next, author, scopeId),
-          reloadScope: () => loadRemoteScreenAnnotations(scopeId),
-          missingManifestError: '注释索引写入失败',
-          conflictError: '注释索引保存期间正文已变化，请刷新后处理草稿',
-        })
-        syncedAt = result.syncedAt
-      } catch (error) {
-        const message = `注释已保存，但索引同步失败：${error instanceof Error ? error.message : '未知错误'}`
-        if (error instanceof CollaborationConflictError) markCollaborationConflict('annotations', message)
-        else setCollaborationSource('annotations', 'gitee', 'error', message)
-        return undefined
-      }
-    } else {
-      writeScopedCollaborationCache('annotations', scopeId, values, saved.sha, syncedAt, 'synced')
-    }
+    const syncedAt = new Date().toISOString()
+    writeScopedCollaborationCache('annotations', scopeId, values, saved.sha, syncedAt, 'synced')
     refreshVersions.annotations += 1
-    setCollaborationSource('annotations', 'gitee', 'success', '', syncedAt)
+    setCollaborationSource('annotations', 'rest', 'success', '', syncedAt)
     return values
   } catch (error) {
     const message = error instanceof Error ? error.message : '注释保存失败'
@@ -1070,11 +937,6 @@ async function saveAnnotationDraft() {
   const saved = await submitRemoteAnnotationChange(
     draft.screenId,
     draft.stateId,
-    '新增',
-    (remote) =>
-      remote.some((item) => item.id === next.id)
-        ? remote.map((item) => (item.id === next.id ? { ...next, createdAt: item.createdAt } : item))
-        : [...remote, next],
     (scopeId, author) => restCreateAnnotation(scopeId, next, author),
   )
   if (saved === undefined) return
@@ -1120,8 +982,6 @@ async function saveAnnotationEdit() {
   const saved = await submitRemoteAnnotationChange(
     active.screenId,
     active.stateId,
-    '编辑',
-    (remote) => remote.map(applyEdit),
     (scopeId, author) => restPatchAnnotation(scopeId, active.id, {
       featureName: annotationEditor.value.featureName.trim() || active.featureName,
       featureDescription: annotationEditor.value.featureDescription.trim() || active.featureDescription,
@@ -1158,8 +1018,6 @@ async function updateAnnotationPosition(id: string, x: number, y: number) {
   const saved = await submitRemoteAnnotationChange(
     target.screenId,
     target.stateId,
-    '编辑',
-    (remote) => remote.some((item) => item.id === id) ? remote.map(applyPosition) : [...remote, movedTarget],
     (scopeId, author) => restPatchAnnotation(scopeId, id, { x: movedTarget.x, y: movedTarget.y }, author),
   )
   if (saved === undefined) return false
@@ -1179,8 +1037,6 @@ async function removeAnnotation(id: string) {
   const saved = await submitRemoteAnnotationChange(
     target.screenId,
     target.stateId,
-    '删除',
-    (remote) => remote.filter((item) => item.id !== id),
     (scopeId, author) => restDeleteAnnotation(scopeId, id, author),
   )
   if (saved === undefined) return
@@ -1251,13 +1107,13 @@ function saveCurrentPageDescriptionToCache() {
   const entry = writeScopedCollaborationCache('pageDescriptions', scopeId, next, cached?.revision ?? null, cached?.lastRemoteSyncAt ?? null, 'pending', undefined, baseline)
   setPageDescriptionSourceValue('local-cache', scopeId, next)
   pageDescriptions.value = [...pageDescriptions.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), next]
-  setCollaborationSource('pageDescriptions', 'local-cache', 'success', entry.persistence === 'session' ? '浏览器存储不可用，草稿仅在本次会话保留，刷新后可能丢失' : '页面描述已保存到本地缓存，尚未推送 Gitee')
+  setCollaborationSource('pageDescriptions', 'local-cache', 'success', entry.persistence === 'session' ? '浏览器存储不可用，草稿仅在本次会话保留，刷新后可能丢失' : '页面描述已保存到本地缓存，尚未推送至后端')
   return true
 }
 
-async function savePageDescriptionToGitee(next: PrototypePageDescription, expectedRevision?: string | null) {
+async function savePageDescriptionToRemote(next: PrototypePageDescription, expectedRevision?: string | null) {
   if (!collaborationContext.remoteWritable) {
-    setCollaborationSource('pageDescriptions', pageDescriptionSelectedSource.value, 'error', collaborationContext.unavailableReason || 'Gitee 当前不可写')
+    setCollaborationSource('pageDescriptions', pageDescriptionSelectedSource.value, 'error', collaborationContext.unavailableReason || '自建后端当前不可写')
     return false
   }
   const scopeId = annotationScopeId(next.screenId, next.stateId)
@@ -1271,38 +1127,12 @@ async function savePageDescriptionToGitee(next: PrototypePageDescription, expect
     if (!saved) throw new Error('页面描述写入后未能回读')
     const canonical = normalizePageDescriptions([{ ...saved.value, screenId: next.screenId, stateId: next.stateId }])[0]
     if (!canonical) throw new Error(`页面描述 ${scopeId} 回读内容无效`)
-    let manifest: AnnotationManifest
-    let syncedAt: string
-    if (isRestProvider) {
-      syncedAt = new Date().toISOString()
-      manifest = await restGetPageDescriptionManifest()
-      writeScopedCollaborationCache('pageDescriptions', scopeId, canonical, saved.sha, syncedAt, 'synced')
-      if (!collaborationEditing.value.pageDescriptions || expectedRevision === undefined) {
-        editBaselines.set(`pageDescriptions:${scopeId}`, saved.sha)
-        if (expectedRevision === undefined && scopeId === currentAnnotationScopeId()) pageDescriptionEditorBaseline = saved.sha
-      }
-    } else {
-      const entry = pageDescriptionEntry(canonical)
-      const verified = await syncAndVerifyScopeManifest({
-        kind: 'pageDescriptions',
-        scopeId,
-        saved,
-        canonical,
-        previousLastSyncAt: previous?.lastRemoteSyncAt ?? null,
-        manifest: { projectId: collaborationContext.projectId, updatedAt: entry.updatedAt, scopes: { [scopeId]: entry }, screens: {} },
-        saveManifest: (nextManifest) => saveRemotePageDescriptionManifest(nextManifest, next.authorName ?? '未署名', scopeId),
-        reloadScope: () => loadRemotePageDescription(scopeId),
-        missingManifestError: `页面描述 ${scopeId} 已写入，但 manifest 回读失败`,
-        conflictError: '页面描述索引保存期间正文已变化，请刷新后处理草稿',
-        onBeforeManifest: () => {
-          if (!collaborationEditing.value.pageDescriptions || expectedRevision === undefined) {
-            editBaselines.set(`pageDescriptions:${scopeId}`, saved.sha)
-            if (expectedRevision === undefined && scopeId === currentAnnotationScopeId()) pageDescriptionEditorBaseline = saved.sha
-          }
-        },
-      })
-      manifest = verified.manifest
-      syncedAt = verified.syncedAt
+    const syncedAt = new Date().toISOString()
+    const manifest = await restGetPageDescriptionManifest()
+    writeScopedCollaborationCache('pageDescriptions', scopeId, canonical, saved.sha, syncedAt, 'synced')
+    if (!collaborationEditing.value.pageDescriptions || expectedRevision === undefined) {
+      editBaselines.set(`pageDescriptions:${scopeId}`, saved.sha)
+      if (expectedRevision === undefined && scopeId === currentAnnotationScopeId()) pageDescriptionEditorBaseline = saved.sha
     }
     refreshVersions.pageDescriptions += 1
     setPageDescriptionSourceValue(remoteSource, scopeId, canonical)
@@ -1321,11 +1151,11 @@ async function savePageDescriptionToGitee(next: PrototypePageDescription, expect
 
 async function saveCurrentPageDescription() {
   const next = buildCurrentPageDescription()
-  if (annotationRemoteReady.value) return savePageDescriptionToGitee(next)
+  if (annotationRemoteReady.value) return savePageDescriptionToRemote(next)
   return saveCurrentPageDescriptionToCache()
 }
 
-async function pushPageDescriptionSourceToGitee(source: DataSource) {
+async function pushPageDescriptionSourceToRemote(source: DataSource) {
   if (source === remoteSource) return false
   if (!collaborationContext.remoteWritable) {
     setCollaborationSource('pageDescriptions', source, 'error', collaborationContext.unavailableReason || `${remoteSourceLabel} 当前不可写`)
@@ -1338,7 +1168,7 @@ async function pushPageDescriptionSourceToGitee(source: DataSource) {
     return false
   }
   if (source === 'local-cache') saveCurrentPageDescriptionToCache()
-  const saved = await savePageDescriptionToGitee(sourceValue)
+  const saved = await savePageDescriptionToRemote(sourceValue)
   if (saved) {
     pageDescriptionSelectedSource.value = remoteSource
     syncPageDescriptionEditor()
@@ -1358,45 +1188,14 @@ async function syncPageDescriptionsFromJson(options: PageDescriptionJsonSyncOpti
   const missing = requested.filter((id) => !byScope.has(id))
   if (missing.length) throw new Error(`page-descriptions.json 未找到 Scope：${missing.join(', ')}`)
   const targets = requested.length ? requested.map((id) => byScope.get(id)!) : [...byScope.values()]
-  if (isRestProvider) {
-    const result = await restSyncPageDescriptions(
-      targets.map((item) => annotationScopeId(item.screenId, item.stateId)),
-      targets,
-      annotationAuthorName.value.trim() || 'sync-cli',
-    )
-    await refreshPageDescriptions(false)
-    const message = `JSON 同步完成：成功 ${result.syncedScopes.length}，跳过 ${result.skippedScopes.length}，失败 ${result.failedScopes.length}`
-    setCollaborationSource('pageDescriptions', 'rest', result.failedScopes.length ? 'error' : 'success', message, result.syncedScopes.length || result.skippedScopes.length ? new Date().toISOString() : undefined)
-    return result
-  }
-  pageDescriptionManifest.value = (await loadRemotePageDescriptionManifest())?.value ?? null
-  const result: PageDescriptionJsonSyncResult = { syncedScopes: [], skippedScopes: [], failedScopes: [], total: targets.length }
-  for (const description of targets) {
-    const scopeId = annotationScopeId(description.screenId, description.stateId)
-    try {
-      const current = await loadRemotePageDescription(scopeId)
-      if (collaborationEditing.value.pageDescriptions) throw new Error('页面描述正在编辑，本次 JSON 同步已停止，请先处理草稿')
-      const canonical = current ? normalizePageDescriptions([{ ...current.value, screenId: description.screenId, stateId: description.stateId }])[0] : undefined
-      if (current && canonical && jsonValuesEqual(canonical, description) && pageDescriptionIndexMatches(pageDescriptionManifest.value, description)) {
-        writeScopedCollaborationCache('pageDescriptions', scopeId, canonical, current.sha, new Date().toISOString(), 'synced')
-        setPageDescriptionSourceValue('gitee', scopeId, canonical)
-        setPageDescriptionSourceValue('local-cache', scopeId, canonical)
-        pageDescriptions.value = [...pageDescriptions.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), canonical]
-        editBaselines.set(`pageDescriptions:${scopeId}`, current.sha)
-        result.skippedScopes.push(scopeId)
-        continue
-      }
-      // JSON 同步是显式覆盖操作；以本次差异读取作为基线，仍保护之后发生的竞争。
-      const saved = await savePageDescriptionToGitee(description, current?.sha ?? null)
-      if (!saved) throw new Error(collaborationSources.value.pageDescriptions.message || '页面描述同步失败')
-      result.syncedScopes.push(scopeId)
-    } catch (error) {
-      result.failedScopes.push({ scopeId, error: error instanceof Error ? error.message : '未知错误' })
-    }
-  }
-  if (!collaborationEditing.value.pageDescriptions) syncPageDescriptionEditor()
+  const result = await restSyncPageDescriptions(
+    targets.map((item) => annotationScopeId(item.screenId, item.stateId)),
+    targets,
+    annotationAuthorName.value.trim() || 'sync-cli',
+  )
+  await refreshPageDescriptions(false)
   const message = `JSON 同步完成：成功 ${result.syncedScopes.length}，跳过 ${result.skippedScopes.length}，失败 ${result.failedScopes.length}`
-  setCollaborationSource('pageDescriptions', 'gitee', result.failedScopes.length ? 'error' : 'success', message, result.syncedScopes.length || result.skippedScopes.length ? new Date().toISOString() : undefined)
+  setCollaborationSource('pageDescriptions', 'rest', result.failedScopes.length ? 'error' : 'success', message, result.syncedScopes.length || result.skippedScopes.length ? new Date().toISOString() : undefined)
   return result
 }
 
@@ -1524,11 +1323,11 @@ function saveFlowsToSession(flows: MainFlow[]) {
   mainFlows.value = next
   setLocalFlowDraftDirty(true)
   if (!mainFlows.value.some((flow) => flow.id === selectedFlowId.value)) selectedFlowId.value = mainFlows.value[0]?.id ?? ''
-  setCollaborationSource('flows', 'local-cache', 'success', snapshot.persistence === 'session' ? '浏览器存储不可用，流程草稿仅在本次会话保留，刷新后可能丢失' : '流程已保存到本地缓存，尚未推送 Gitee')
+  setCollaborationSource('flows', 'local-cache', 'success', snapshot.persistence === 'session' ? '浏览器存储不可用，流程草稿仅在本次会话保留，刷新后可能丢失' : '流程已保存到本地缓存，尚未推送至后端')
   return true
 }
 
-async function pushFlowsToGitee(flows: MainFlow[]) {
+async function pushFlowsToRemote(flows: MainFlow[]) {
   const next = JSON.parse(JSON.stringify(flows)) as MainFlow[]
   saveFlowsToSession(next)
   if (!canPushFlowsToRemote.value) return false
@@ -1559,7 +1358,7 @@ function exportFlows(flows = mainFlows.value) {
 }
 
 export function useFlowEditorContext() {
-  return { saveFlowsToSession, pushFlowsToGitee, exportFlows }
+  return { saveFlowsToSession, pushFlowsToRemote, exportFlows }
 }
 
 export function usePrototypeContext() {
@@ -1686,7 +1485,7 @@ export function usePrototypeContext() {
     exportAnnotations,
     saveCurrentPageDescription,
     saveCurrentPageDescriptionToCache,
-    pushPageDescriptionSourceToGitee,
+    pushPageDescriptionSourceToRemote,
     selectPageDescriptionSource,
     syncPageDescriptionsFromJson,
     exportPageDescriptions,
