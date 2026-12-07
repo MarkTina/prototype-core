@@ -154,7 +154,7 @@
 - **背景**: 此前版本虽加入 REST API 适配，但默认仍要求显式配置 `provider: 'rest'`，界面与文档保留 Gitee/OSS 逻辑。为使所有消费者默认直连统一自建协作服务，决定彻底移除 Gitee 运行时与前端直传 OSS 密钥依赖。
 - **决策**: `collaborationStore` 默认启用 `provider: 'rest'`（默认 `apiBaseUrl` 指向 `https://prototype-core.altimodo.com/api/v1`，`codeBranch` 默认 `'main'`）；仅当显式传入 `provider: 'local'` 时进入离线演示模式。移除 `giteeContents.mjs` 与相关双模式分支，`EnvironmentCheckModal`、`BugReportPage`、`FlowEditor`、`PageDescriptionEditModal`、`sync-page-descriptions.mjs` 全部对齐自建后端契约；图片上传统一经由后端 `/uploads/presign` 与 `/uploads` 处理。
 - **原因**: 消除双模式分叉带来的心智负担与配置遗漏，避免在浏览器端暴露 Gitee/OSS 敏感密钥，并使所有协作数据受后端数据库事务与 `If-Match` 乐观锁统一保护。
-- **影响**: 消费者升级 `@marktowin/prototype-core` 后无需再配置 `provider: 'rest'` 即可默认连接自建后端；`examples/basic` 在开发模式代理至 `/api/v1`，生产构建默认连接正式服地址。历史 Gitee 仓库数据迁移由 `backend/cmd/migrate-gitee` 一次性工具承接。
+- **影响**: 消费者升级 `@marktowin/prototype-core` 后无需再配置 `provider: 'rest'` 即可默认连接自建后端；`examples/basic` 在开发模式代理至 `/api/v1`，生产构建默认连接正式服地址。`PrototypeRuntimeConfig` 继续保留 `@deprecated` 的 `collaboration.owner/repo/remoteBranch` 与 `oss` 可选字段（运行时忽略），避免老消费者升级触发 `TS2353` 类型破坏；历史 Gitee 仓库数据迁移由 `backend/cmd/migrate-gitee` 一次性工具承接。
 - **日期**: 2026-12-07。
 
 <!-- fresh-meta

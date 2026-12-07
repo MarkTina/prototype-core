@@ -59,9 +59,22 @@ export interface PrototypeRuntimeConfig {
   collaboration?: {
     provider?: 'rest' | 'local' | string
     apiBaseUrl?: string
+    /** @deprecated 已切换自建后端，保留字段仅兼容历史消费者类型检查，运行时忽略 */
+    owner?: string
+    /** @deprecated 已切换自建后端，保留字段仅兼容历史消费者类型检查，运行时忽略 */
+    repo?: string
+    /** @deprecated 已切换自建后端，保留字段仅兼容历史消费者类型检查，运行时忽略 */
+    remoteBranch?: string
     projectId?: string
     codeBranch?: string
     token?: string
+  }
+  /** @deprecated 图片已统一经由自建后端处理，保留字段仅兼容历史消费者类型检查，运行时忽略 */
+  oss?: {
+    bucket?: string
+    baseUrl?: string
+    accessKeyId?: string
+    accessKeySecret?: string
   }
   tools?: {
     bugDeleteCode?: string
