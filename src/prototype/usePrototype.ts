@@ -34,11 +34,39 @@ import {
   writeScopedCollaborationCache,
 } from './collaborationStore'
 import { jsonValuesEqual, selectLocalFallback } from './collaborationPolicy'
+import { buildScopedManifest, markScopedRefreshError, syncAndVerifyScopeManifest } from './scopedSync'
+import { usePanZoom } from './usePanZoom'
 import { annotationPositionFromClientPoint } from './annotationPosition'
 import { getPrototypeProduct, getPrototypeRuntime } from '../core/productAdapter'
 import { setActivePrototypeContext } from '../core/contextBridge'
+import { createPageDescriptionEditorValue, pickPageDescriptionTexts } from './pageDescriptionSchema'
+import {
+  buildThemeStyle,
+  createThemeConfig,
+  defaultThemeColors,
+  isHexColor,
+  mergeThemeFromStored,
+  themeColorFields,
+  themeCopy,
+  themeDesignColorFields,
+  themePresets,
+  themeRadiusFields,
+  themeTypographyFields,
+} from './themePresets'
+import { downloadJson, readJsonStorage, writeJsonStorage } from '../utils/dom.mjs'
 import { coreText, readProductText } from '../i18n/coreCopy'
 import { useTestCases } from '../tools/test-cases/useTestCases'
+import { normalizeTestCases } from '../tools/test-cases/model'
+import {
+  restCreateAnnotation,
+  restDeleteAnnotation,
+  restGetAnnotationsManifest,
+  restGetPageDescriptionManifest,
+  restInitialize,
+  restListAnnotations,
+  restPatchAnnotation,
+  restSyncPageDescriptions,
+} from './restApiClient'
 import EmptyPrototypeScreen from '../screens/EmptyPrototypeScreen.vue'
 import type {
   AnnotationDraft,
@@ -55,7 +83,6 @@ import type {
   PageDescriptionJsonSyncResult,
   PrototypeAnnotation,
   PrototypePageDescription,
-  PrototypeThemeConfig,
   PrototypeStateOption,
   ScreenMeta,
   ScreenPlatform,
@@ -64,231 +91,10 @@ import type {
   ThemeId,
   ThemePreset,
   ThemeRadiusKey,
-  ThemeShadowKey,
-  ThemeSpacingKey,
   ThemeTypographyKey,
 } from '../types/prototype'
 
 const { copy, pages, states, flows: productFlows, extendContext } = getPrototypeProduct()
-
-const defaultThemeColors: Record<ThemeColorKey, string> = {
-  ocean: '#1d1d1f',
-  ink: '#1d1d1f',
-  muted: '#747579',
-  line: '#e2e2e7',
-  canvas: '#f5f5f7',
-  soft: '#f1f2f4',
-  panel: '#ffffff',
-  success: '#22c55e',
-  warning: '#f59e0b',
-  danger: '#c93c37',
-  dark: '#232326',
-  device: '#1d1d1f',
-  head: '#f5f5f7',
-}
-
-const defaultDesignColors: Record<DesignColorKey, string> = {
-  primary: '#0066cc',
-  primaryFocus: '#0071e3',
-  primaryOnDark: '#2997ff',
-  canvas: '#ffffff',
-  canvasParchment: '#f5f5f7',
-  surfacePearl: '#fafafc',
-  surfaceTile1: '#272729',
-  surfaceTile2: '#2a2a2c',
-  surfaceTile3: '#252527',
-  surfaceBlack: '#000000',
-  surfaceChipTranslucent: '#d2d2d7',
-  ink: '#1d1d1f',
-  body: '#1d1d1f',
-  bodyOnDark: '#ffffff',
-  bodyMuted: '#cccccc',
-  inkMuted80: '#333333',
-  inkMuted48: '#7a7a7a',
-  dividerSoft: '#f0f0f0',
-  hairline: '#e0e0e0',
-  success: '#22c55e',
-  warning: '#f59e0b',
-  danger: '#c93c37',
-}
-
-const defaultTypography: Record<ThemeTypographyKey, string> = {
-  displayFamily: '"SF Pro Display", system-ui, -apple-system, sans-serif',
-  bodyFamily: '"SF Pro Text", system-ui, -apple-system, sans-serif',
-  heroSize: '56px',
-  displayLgSize: '40px',
-  displayMdSize: '34px',
-  leadSize: '28px',
-  bodySize: '17px',
-  captionSize: '14px',
-  finePrintSize: '12px',
-  displayWeight: '600',
-  bodyWeight: '400',
-  lightWeight: '300',
-  bodyLineHeight: '1.47',
-}
-
-const defaultRadius: Record<ThemeRadiusKey, string> = {
-  none: '0px',
-  xs: '5px',
-  sm: '8px',
-  md: '11px',
-  lg: '18px',
-  pill: '9999px',
-}
-
-const defaultSpacing: Record<ThemeSpacingKey, string> = {
-  xs: '8px',
-  sm: '12px',
-  md: '17px',
-  lg: '24px',
-  xl: '32px',
-  section: '80px',
-}
-
-const defaultShadow: Record<ThemeShadowKey, string> = {
-  product: 'rgba(0, 0, 0, 0.22) 3px 5px 30px 0',
-  soft: '0 16px 40px rgba(17, 24, 39, 0.08)',
-}
-
-type ThemeConfigInput = {
-  colors?: Partial<Record<ThemeColorKey, string>>
-  designColors?: Partial<Record<DesignColorKey, string>>
-  typography?: Partial<Record<ThemeTypographyKey, string>>
-  radius?: Partial<Record<ThemeRadiusKey, string>>
-  spacing?: Partial<Record<ThemeSpacingKey, string>>
-  shadow?: Partial<Record<ThemeShadowKey, string>>
-}
-
-function createThemeConfig(partial: ThemeConfigInput = {}): PrototypeThemeConfig {
-  return {
-    colors: { ...defaultThemeColors, ...partial.colors },
-    designColors: { ...defaultDesignColors, ...partial.designColors },
-    typography: { ...defaultTypography, ...partial.typography },
-    radius: { ...defaultRadius, ...partial.radius },
-    spacing: { ...defaultSpacing, ...partial.spacing },
-    shadow: { ...defaultShadow, ...partial.shadow },
-  }
-}
-
-const appleThemeConfig = createThemeConfig({
-  colors: {
-    ...defaultThemeColors,
-    ocean: defaultDesignColors.primary,
-    ink: defaultDesignColors.ink,
-    muted: defaultDesignColors.inkMuted48,
-    line: defaultDesignColors.hairline,
-    canvas: defaultDesignColors.canvasParchment,
-    soft: defaultDesignColors.surfacePearl,
-    panel: defaultDesignColors.canvas,
-    success: defaultDesignColors.success,
-    warning: defaultDesignColors.warning,
-    danger: defaultDesignColors.danger,
-    dark: defaultDesignColors.surfaceTile3,
-    device: defaultDesignColors.ink,
-    head: defaultDesignColors.canvasParchment,
-  },
-})
-
-const themePresets: ThemePreset[] = [
-  { id: 'default', nameKey: 'themeDefault', descriptionKey: 'themeDefaultDesc', ...createThemeConfig({ designColors: { ...defaultDesignColors, primary: defaultThemeColors.ocean } }) },
-  { id: 'apple', nameKey: 'themeApple', descriptionKey: 'themeAppleDesc', ...appleThemeConfig },
-  {
-    id: 'warm',
-    nameKey: 'themeWarm',
-    descriptionKey: 'themeWarmDesc',
-    ...createThemeConfig({
-      colors: { ...defaultThemeColors, ocean: '#2c251d', ink: '#2c251d', muted: '#7b7169', line: '#e5ded5', canvas: '#faf7f1', soft: '#f1ebe2', device: '#2c251d', head: '#f6efe7' },
-      designColors: { ...defaultDesignColors, primary: '#2c251d', ink: '#2c251d', body: '#2c251d', inkMuted48: '#7b7169', hairline: '#e5ded5', canvasParchment: '#faf7f1', surfacePearl: '#f1ebe2' },
-    }),
-  },
-  {
-    id: 'calm',
-    nameKey: 'themeCalm',
-    descriptionKey: 'themeCalmDesc',
-    ...createThemeConfig({
-      colors: { ...defaultThemeColors, ocean: '#24445c', ink: '#17242e', muted: '#647682', line: '#d6e0e6', canvas: '#f2f7f9', soft: '#e8f0f4', device: '#24445c', head: '#eef4f7' },
-      designColors: { ...defaultDesignColors, primary: '#24445c', ink: '#17242e', body: '#17242e', inkMuted48: '#647682', hairline: '#d6e0e6', canvasParchment: '#f2f7f9', surfacePearl: '#e8f0f4' },
-    }),
-  },
-  {
-    id: 'spotify',
-    nameKey: 'themeSpotify',
-    descriptionKey: 'themeSpotifyDesc',
-    ...createThemeConfig({
-      colors: { ...defaultThemeColors, ocean: '#1ed760', ink: '#ffffff', muted: '#b5b5b5', line: '#424242', canvas: '#121212', soft: '#181818', panel: '#202020', device: '#181818', head: '#252525', success: '#1ed760' },
-      designColors: { ...defaultDesignColors, primary: '#1ed760', ink: '#ffffff', body: '#ffffff', inkMuted48: '#b5b5b5', hairline: '#424242', canvas: '#202020', canvasParchment: '#121212', surfacePearl: '#181818', success: '#1ed760' },
-    }),
-  },
-  {
-    id: 'meta',
-    nameKey: 'themeMeta',
-    descriptionKey: 'themeMetaDesc',
-    ...createThemeConfig({
-      colors: { ...defaultThemeColors, ocean: '#0064e0', ink: '#1c1e21', muted: '#5d6c7b', line: '#ced0d4', canvas: '#ffffff', soft: '#f1f4f7', success: '#31a24c', danger: '#e41e3f' },
-      designColors: { ...defaultDesignColors, primary: '#0064e0', primaryFocus: '#0064e0', ink: '#1c1e21', body: '#1c1e21', inkMuted48: '#5d6c7b', hairline: '#ced0d4', canvasParchment: '#ffffff', surfacePearl: '#f1f4f7', success: '#31a24c', danger: '#e41e3f' },
-    }),
-  },
-  {
-    id: 'uber',
-    nameKey: 'themeUber',
-    descriptionKey: 'themeUberDesc',
-    ...createThemeConfig({
-      colors: { ...defaultThemeColors, ocean: '#000000', ink: '#000000', muted: '#8c8c8c', line: '#e2e2e2', canvas: '#ffffff', soft: '#efefef', device: '#000000', dark: '#282828' },
-      designColors: { ...defaultDesignColors, primary: '#000000', primaryFocus: '#000000', ink: '#000000', body: '#000000', inkMuted48: '#8c8c8c', hairline: '#e2e2e2', canvasParchment: '#ffffff', surfacePearl: '#efefef', surfaceTile3: '#282828' },
-    }),
-  },
-]
-
-const themeColorFields: Array<{ key: ThemeColorKey; designKey: DesignColorKey; label: string; description: string }> = [
-  { key: 'ocean', designKey: 'primary', label: '主操作色', description: '按钮、链接、焦点强调' },
-  { key: 'ink', designKey: 'ink', label: '主要文字', description: '标题、正文和深色控件' },
-  { key: 'muted', designKey: 'inkMuted48', label: '次级文字', description: '说明、禁用和弱提示' },
-  { key: 'line', designKey: 'hairline', label: '发丝线', description: '卡片、输入框和分隔线' },
-  { key: 'canvas', designKey: 'canvasParchment', label: '页面背景', description: '浅灰画布和分区背景' },
-  { key: 'soft', designKey: 'surfacePearl', label: '浅色控件底', description: '次级按钮、轻量容器' },
-  { key: 'panel', designKey: 'canvas', label: '面板底色', description: '弹层、卡片和主内容面板' },
-  { key: 'success', designKey: 'success', label: '成功状态', description: '成功反馈和通过状态' },
-  { key: 'warning', designKey: 'warning', label: '警告状态', description: '版本提醒、同步警告' },
-  { key: 'danger', designKey: 'danger', label: '危险状态', description: '错误、删除和冲突' },
-  { key: 'dark', designKey: 'surfaceTile3', label: '深色块', description: '深色区域和暗色强调' },
-  { key: 'device', designKey: 'ink', label: '设备边框', description: '手机和桌面设备外框' },
-  { key: 'head', designKey: 'canvasParchment', label: '顶部浅底', description: '导航和头部浅背景' },
-]
-
-const themeDesignColorFields: Array<{ key: DesignColorKey; label: string; description: string }> = [
-  { key: 'primary', label: 'Primary', description: '设计系统主操作色' },
-  { key: 'primaryFocus', label: 'Focus', description: '焦点和选中边框' },
-  { key: 'primaryOnDark', label: 'On Dark', description: '深色背景链接色' },
-  { key: 'canvas', label: 'Canvas', description: '主画布白色' },
-  { key: 'canvasParchment', label: 'Parchment', description: '浅灰分区背景' },
-  { key: 'ink', label: 'Ink', description: '浅色背景主要文字' },
-  { key: 'hairline', label: 'Hairline', description: '1px 边框' },
-  { key: 'surfacePearl', label: 'Pearl', description: '浅色控件填充' },
-]
-
-const themeTypographyFields: Array<{ key: ThemeTypographyKey; label: string; description: string }> = [
-  { key: 'bodyFamily', label: '正文字体', description: '正文、按钮和表单字体栈' },
-  { key: 'displayFamily', label: '标题字体', description: '标题和展示文字字体栈' },
-  { key: 'bodySize', label: '正文字号', description: '默认正文和按钮字号' },
-]
-
-const themeRadiusFields: Array<{ key: ThemeRadiusKey; label: string; description: string }> = [
-  { key: 'sm', label: '紧凑圆角', description: '紧凑按钮、内嵌图片' },
-  { key: 'lg', label: '卡片圆角', description: '卡片和网格容器' },
-  { key: 'pill', label: '胶囊圆角', description: '主按钮、搜索框和芯片' },
-]
-
-const themeCopy: Record<string, { name: string; description: string }> = {
-  themeDefault: { name: '默认', description: '沿用当前内核配色' },
-  themeApple: { name: 'Apple DS', description: '按 DESIGN.md 映射的设计系统' },
-  themeWarm: { name: '暖色', description: '柔和米色原型评审风格' },
-  themeCalm: { name: '冷静', description: '低饱和蓝灰风格' },
-  themeSpotify: { name: 'Spotify', description: '深色高对比预设' },
-  themeMeta: { name: 'Meta', description: '蓝色产品工具风格' },
-  themeUber: { name: 'Uber', description: '黑白高对比预设' },
-  themeCustom: { name: '自定义', description: '来自面板编辑或 JSON 导入' },
-}
 
 const CUSTOM_THEME_STORAGE_KEY = 'prototype-core-custom-theme'
 const ANNOTATION_POLLING_INTERVAL_STORAGE_KEY = 'prototype-core-collaboration-polling-interval-v2'
@@ -298,17 +104,23 @@ const MAX_ANNOTATION_POLLING_INTERVAL_SECONDS = 300
 
 const lang = ref<Lang>('zh')
 const mode = ref<Mode>('interactive')
-const currentScreen = ref<string>('splash')
+const currentScreen = ref<string>(pages.some((page) => page.id === 'splash') ? 'splash' : (pages[0]?.id ?? ''))
 const selectedFlowId = ref('')
 const selectedThemeId = ref<ThemeId>('default')
-const customThemeConfig = ref<PrototypeThemeConfig>(createThemeConfig())
+const customThemeConfig = ref(createThemeConfig())
 const showThemePanel = ref(false)
 const themeImportInput = ref<HTMLInputElement | null>(null)
-const flowZoom = ref(0.42)
-const flowPanX = ref(24)
-const flowPanY = ref(24)
-const isFlowPanning = ref(false)
-const flowPanStart = ref({ x: 0, y: 0, panX: 0, panY: 0 })
+const flowPanZoom = usePanZoom({
+  initialZoom: 0.42,
+  initialX: 24,
+  initialY: 24,
+  minZoom: 0.25,
+  maxZoom: 0.9,
+  step: 0.04,
+  ignoreSelector: 'button, input, select, textarea, video',
+})
+const flowZoom = flowPanZoom.zoom
+const isFlowPanning = computed(() => Boolean(flowPanZoom.drag.value))
 const defaultTabScreen = pages.find((page) => page.platform === 'mobile' && page.hasTabBar)
 const selectedTab = ref<string>(defaultTabScreen?.id ?? '')
 const screenStateMap = reactive<Record<string, string>>({})
@@ -340,22 +152,11 @@ const pageDescriptionSelectedSource = ref<DataSource>('local-seed')
 const pageDescriptionSourceSelectionTouched = ref(false)
 const pageDescriptionSourceValues = ref<Record<DataSource, Record<string, PrototypePageDescription>>>({
   gitee: {},
+  rest: {},
   'local-cache': {},
   'local-seed': {},
 })
-const pageDescriptionEditor = ref({
-  highlighted: false,
-  highlightColor: '#ef4444',
-  purpose: '',
-  structure: '',
-  features: '',
-  flowPosition: '',
-  interactionRules: '',
-  stateCriteria: '',
-  edgeCases: '',
-  acceptanceCriteria: '',
-  developmentNotes: '',
-})
+const pageDescriptionEditor = ref(createPageDescriptionEditorValue())
 const mainFlows = ref<MainFlow[]>([])
 const collaborationInitialized = ref(false)
 const collaborationEditing = ref<Record<CollaborationDataKind, boolean>>({ annotations: false, pageDescriptions: false, testCases: false, flows: false })
@@ -380,12 +181,10 @@ const showAnnotationTimer = ref<number | null>(null)
 
 const screens: ScreenMeta[] = pages
 
-function storage() {
-  if (typeof window === 'undefined') return null
-  return window.localStorage
-}
-
 const collaborationContext = getCollaborationContext()
+const isRestProvider = collaborationContext.provider === 'rest'
+const remoteSource: DataSource = isRestProvider ? 'rest' : 'gitee'
+const remoteSourceLabel = isRestProvider ? '云端接口' : 'Gitee'
 const localFlowDraftDirty = ref(readCollaborationCache<MainFlow[]>('flows')?.status === 'pending')
 
 function setLocalFlowDraftDirty(dirty: boolean) {
@@ -399,7 +198,7 @@ const collaborationSourceLabel = computed(() => {
   const sources = new Set(states.map((state) => state.source))
   if (sources.size > 1) return '混合来源'
   const source = states[0]?.source
-  return source === 'gitee' ? 'Gitee' : source === 'local-cache' ? '本地缓存' : '本地种子'
+  return source === 'rest' ? '云端接口' : source === 'gitee' ? 'Gitee' : source === 'local-cache' ? '本地缓存' : '本地种子'
 })
 const collaborationSourceTone = computed(() => {
   const states = Object.values(collaborationSources.value)
@@ -407,14 +206,14 @@ const collaborationSourceTone = computed(() => {
   if (!collaborationContext.remoteWritable) return 'warning'
   if (states.some((state) => state.status === 'error')) return 'warning'
   if (states.some((state) => state.status === 'syncing')) return 'syncing'
-  return states.every((state) => state.source === 'gitee') ? 'remote' : 'local'
+  return states.every((state) => state.source === remoteSource) ? 'remote' : 'local'
 })
 const collaborationLastSyncedAt = computed(() => {
   const values = Object.values(collaborationSources.value).map((state) => state.syncedAt).filter((value): value is string => Boolean(value)).sort()
   return values[values.length - 1] ?? ''
 })
 const collaborationSourceDetail = computed(() => {
-  if (collaborationBootstrapStatus.value === 'running') return `正在初始化 Gitee · ${collaborationBootstrapProgress.value.current} / ${collaborationBootstrapProgress.value.total}`
+  if (collaborationBootstrapStatus.value === 'running') return `正在初始化${remoteSourceLabel} · ${collaborationBootstrapProgress.value.current} / ${collaborationBootstrapProgress.value.total}`
   if (collaborationBootstrapMessage.value) return collaborationBootstrapMessage.value
   if (!collaborationContext.remoteWritable) return collaborationContext.unavailableReason
   if (collaborationSourceTone.value === 'conflict') return '远端已更新，请处理本地草稿'
@@ -482,58 +281,6 @@ function productText(key: string, fallback = key) {
   return readProductText(copy, lang.value, key, fallback)
 }
 
-function isHexColor(value: string) {
-  return /^#[0-9a-fA-F]{6}$/.test(value)
-}
-
-function hexToRgbTriplet(hex: string) {
-  const value = hex.replace('#', '')
-  const numeric = Number.parseInt(value, 16)
-  if (Number.isNaN(numeric)) return '0 0 0'
-  return `${(numeric >> 16) & 255} ${(numeric >> 8) & 255} ${numeric & 255}`
-}
-
-function camelToKebab(value: string) {
-  return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)
-}
-
-function mergeThemeFromStored(storedTheme: StoredTheme): PrototypeThemeConfig {
-  const colors = { ...defaultThemeColors }
-  Object.entries(storedTheme.colors ?? {}).forEach(([key, value]) => {
-    if (themeColorFields.some((field) => field.key === key) && typeof value === 'string' && isHexColor(value)) colors[key as ThemeColorKey] = value
-  })
-
-  const designColors = { ...defaultDesignColors }
-  Object.entries(storedTheme.designColors ?? {}).forEach(([key, value]) => {
-    if (themeDesignColorFields.some((field) => field.key === key) && typeof value === 'string' && isHexColor(value)) designColors[key as DesignColorKey] = value
-  })
-  themeColorFields.forEach((field) => {
-    if (!storedTheme.designColors?.[field.designKey]) designColors[field.designKey] = colors[field.key]
-  })
-
-  const typography = { ...defaultTypography }
-  Object.entries(storedTheme.typography ?? {}).forEach(([key, value]) => {
-    if (themeTypographyFields.some((field) => field.key === key) && typeof value === 'string' && value.trim()) typography[key as ThemeTypographyKey] = value.trim()
-  })
-
-  const radius = { ...defaultRadius }
-  Object.entries(storedTheme.radius ?? {}).forEach(([key, value]) => {
-    if (themeRadiusFields.some((field) => field.key === key) && typeof value === 'string' && value.trim()) radius[key as ThemeRadiusKey] = value.trim()
-  })
-
-  const spacing = { ...defaultSpacing }
-  Object.entries(storedTheme.spacing ?? {}).forEach(([key, value]) => {
-    if (key in spacing && typeof value === 'string' && value.trim()) spacing[key as ThemeSpacingKey] = value.trim()
-  })
-
-  const shadow = { ...defaultShadow }
-  Object.entries(storedTheme.shadow ?? {}).forEach(([key, value]) => {
-    if (key in shadow && typeof value === 'string' && value.trim()) shadow[key as ThemeShadowKey] = value.trim()
-  })
-
-  return { colors, designColors, typography, radius, spacing, shadow }
-}
-
 const themeOptions = computed(() => [
   ...themePresets,
   { id: 'custom' as ThemeId, nameKey: 'themeCustom', descriptionKey: 'themeCustomDesc', ...customThemeConfig.value },
@@ -541,16 +288,7 @@ const themeOptions = computed(() => [
 const activeTheme = computed(() => themeOptions.value.find((theme) => theme.id === selectedThemeId.value) ?? themePresets[0])
 const activeThemeColors = computed(() => activeTheme.value.colors)
 const activeDesignColors = computed(() => activeTheme.value.designColors)
-const themeStyle = computed<CSSProperties>(() => {
-  const entries: Array<[string, string]> = []
-  Object.entries(activeTheme.value.colors).forEach(([key, value]) => entries.push([`--color-${key}`, hexToRgbTriplet(value)]))
-  Object.entries(activeTheme.value.designColors).forEach(([key, value]) => entries.push([`--ds-color-${camelToKebab(key)}`, hexToRgbTriplet(value)]))
-  Object.entries(activeTheme.value.typography).forEach(([key, value]) => entries.push([`--ds-font-${camelToKebab(key)}`, value]))
-  Object.entries(activeTheme.value.radius).forEach(([key, value]) => entries.push([`--ds-rounded-${camelToKebab(key)}`, value]))
-  Object.entries(activeTheme.value.spacing).forEach(([key, value]) => entries.push([`--ds-spacing-${camelToKebab(key)}`, value]))
-  Object.entries(activeTheme.value.shadow).forEach(([key, value]) => entries.push([`--ds-shadow-${camelToKebab(key)}`, value]))
-  return Object.fromEntries(entries)
-})
+const themeStyle = computed<CSSProperties>(() => buildThemeStyle(activeTheme.value))
 
 function selectTheme(id: ThemeId) {
   selectedThemeId.value = id
@@ -604,12 +342,7 @@ function themeDescription(theme: ThemePreset) {
 }
 
 function exportCustomTheme() {
-  const blob = new Blob([JSON.stringify({ version: 2, selectedThemeId: 'custom', ...customThemeConfig.value }, null, 2)], { type: 'application/json;charset=utf-8' })
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = 'prototype-core-theme.json'
-  link.click()
-  URL.revokeObjectURL(link.href)
+  downloadJson({ version: 2, selectedThemeId: 'custom', ...customThemeConfig.value }, 'prototype-core-theme.json')
 }
 
 function importCustomTheme(event: Event) {
@@ -816,19 +549,7 @@ function syncPageDescriptionEditor() {
   const cached = readScopedCollaborationCache<PrototypePageDescription | null>('pageDescriptions').scopes[currentAnnotationScopeId()]
   // 编辑基线随表单展示内容更新，不能被后台提交中的缓存 revision 偷换。
   pageDescriptionEditorBaseline = cached?.baseRevision !== undefined ? cached.baseRevision : cached?.revision ?? null
-  pageDescriptionEditor.value = {
-    highlighted: current?.highlighted ?? false,
-    highlightColor: current?.highlightColor ?? '#ef4444',
-    purpose: current?.purpose ?? '',
-    structure: current?.structure ?? '',
-    features: current?.features ?? '',
-    flowPosition: current?.flowPosition ?? '',
-    interactionRules: current?.interactionRules ?? '',
-    stateCriteria: current?.stateCriteria ?? '',
-    edgeCases: current?.edgeCases ?? '',
-    acceptanceCriteria: current?.acceptanceCriteria ?? '',
-    developmentNotes: current?.developmentNotes ?? '',
-  }
+  pageDescriptionEditor.value = createPageDescriptionEditorValue(current)
 }
 
 function normalizeAnnotations(value: unknown): PrototypeAnnotation[] {
@@ -865,15 +586,7 @@ function normalizePageDescriptions(value: unknown): PrototypePageDescription[] {
       stateId: normalizePrototypeStateId(raw.screenId, raw.stateId),
       highlighted: raw.highlighted === true,
       highlightColor: typeof raw.highlightColor === 'string' ? raw.highlightColor : undefined,
-      purpose: String(raw.purpose ?? ''),
-      structure: String(raw.structure ?? ''),
-      features: String(raw.features ?? ''),
-      flowPosition: String(raw.flowPosition ?? ''),
-      interactionRules: String(raw.interactionRules ?? ''),
-      stateCriteria: String(raw.stateCriteria ?? ''),
-      edgeCases: String(raw.edgeCases ?? ''),
-      acceptanceCriteria: String(raw.acceptanceCriteria ?? ''),
-      developmentNotes: String(raw.developmentNotes ?? ''),
+      ...pickPageDescriptionTexts(raw),
       authorName: raw.authorName,
       createdAt: raw.createdAt,
       updatedAt: raw.updatedAt,
@@ -894,21 +607,16 @@ async function loadLocalJson<T>(fileName: string, fallback: T): Promise<T> {
 
 async function initializePrototype() {
   if (typeof window !== 'undefined') window.__PROTOTYPE_CORE__ = { syncPageDescriptionsFromJson }
-  const savedIntervalRaw = storage()?.getItem(ANNOTATION_POLLING_INTERVAL_STORAGE_KEY)
-  const savedInterval = savedIntervalRaw === null || savedIntervalRaw === undefined ? Number.NaN : Number(savedIntervalRaw)
+  const savedInterval = Number(readJsonStorage<number | string | null>(ANNOTATION_POLLING_INTERVAL_STORAGE_KEY, Number.NaN))
   if (Number.isFinite(savedInterval)) {
     annotationPollingIntervalSeconds.value = Math.min(MAX_ANNOTATION_POLLING_INTERVAL_SECONDS, Math.max(MIN_ANNOTATION_POLLING_INTERVAL_SECONDS, savedInterval))
     annotationPollingIntervalInput.value = String(annotationPollingIntervalSeconds.value)
   }
 
-  try {
-    const storedTheme = JSON.parse(storage()?.getItem(CUSTOM_THEME_STORAGE_KEY) ?? 'null') as StoredTheme | null
-    if (storedTheme?.colors || storedTheme?.designColors || storedTheme?.typography || storedTheme?.radius || storedTheme?.spacing || storedTheme?.shadow) {
-      customThemeConfig.value = mergeThemeFromStored(storedTheme)
-      selectedThemeId.value = storedTheme.selectedThemeId ?? selectedThemeId.value
-    }
-  } catch {
-    storage()?.removeItem(CUSTOM_THEME_STORAGE_KEY)
+  const storedTheme = readJsonStorage<StoredTheme | null>(CUSTOM_THEME_STORAGE_KEY, null)
+  if (storedTheme?.colors || storedTheme?.designColors || storedTheme?.typography || storedTheme?.radius || storedTheme?.spacing || storedTheme?.shadow) {
+    customThemeConfig.value = mergeThemeFromStored(storedTheme)
+    selectedThemeId.value = storedTheme.selectedThemeId ?? selectedThemeId.value
   }
 
   const [flowData, localDescriptions, localAnnotations] = await Promise.all([
@@ -958,6 +666,7 @@ async function initializePrototype() {
   pageDescriptions.value = descriptionFallback.value
   pageDescriptionSourceValues.value = {
     gitee: {},
+    rest: {},
     'local-cache': pageDescriptionsByScope(cachedDescriptions),
     'local-seed': pageDescriptionsByScope(seeds.pageDescriptions),
   }
@@ -975,7 +684,7 @@ async function initializePrototype() {
 }
 
 watch([customThemeConfig, selectedThemeId], () => {
-  storage()?.setItem(CUSTOM_THEME_STORAGE_KEY, JSON.stringify({ version: 2, selectedThemeId: selectedThemeId.value, ...customThemeConfig.value }))
+  writeJsonStorage(CUSTOM_THEME_STORAGE_KEY, { version: 2, selectedThemeId: selectedThemeId.value, ...customThemeConfig.value })
 }, { deep: true })
 
 watch([currentScreen, activePrototypeStateId], () => {
@@ -987,38 +696,28 @@ watch([currentScreen, activePrototypeStateId], () => {
 })
 
 function updateManifestCount(screenId: string, stateId: string | undefined, count: number) {
-  const now = new Date().toISOString()
   const scopeId = annotationScopeId(screenId, stateId)
-  const existing = annotationManifest.value ?? {
-    projectId: collaborationContext.projectId,
-    updatedAt: now,
-    scopes: {},
-    screens: {},
-  }
-  existing.scopes = { ...(existing.scopes ?? {}), [scopeId]: { count, updatedAt: now } }
-  const total = annotationScopeIdsByScreen(screenId).reduce((sum, id) => sum + (existing.scopes?.[id]?.count ?? 0), 0)
-  existing.screens = { ...existing.screens, [screenId]: { count: total, updatedAt: now } }
-  existing.updatedAt = now
-  annotationManifest.value = existing
+  annotationManifest.value = buildScopedManifest(
+    annotationManifest.value,
+    collaborationContext.projectId,
+    screenId,
+    scopeId,
+    { count },
+    annotationScopeIdsByScreen(screenId),
+  )
 }
 
 function updatePageDescriptionManifest(screenId: string, stateId: string | undefined, count: number, highlighted?: boolean, highlightColor?: string) {
-  const now = new Date().toISOString()
   const scopeId = annotationScopeId(screenId, stateId)
-  const existing = pageDescriptionManifest.value ?? {
-    projectId: collaborationContext.projectId,
-    updatedAt: now,
-    scopes: {},
-    screens: {},
-  }
-  existing.scopes = {
-    ...(existing.scopes ?? {}),
-    [scopeId]: highlighted === true ? { count, updatedAt: now, highlighted: true, highlightColor: highlightColor ?? '#ef4444' } : { count, updatedAt: now },
-  }
-  const total = annotationScopeIdsByScreen(screenId).reduce((sum, id) => sum + (existing.scopes?.[id]?.count ?? 0), 0)
-  existing.screens = { ...existing.screens, [screenId]: { count: total, updatedAt: now } }
-  existing.updatedAt = now
-  pageDescriptionManifest.value = existing
+  const entry = highlighted === true ? { count, highlighted: true, highlightColor: highlightColor ?? '#ef4444' } : { count }
+  pageDescriptionManifest.value = buildScopedManifest(
+    pageDescriptionManifest.value,
+    collaborationContext.projectId,
+    screenId,
+    scopeId,
+    entry,
+    annotationScopeIdsByScreen(screenId),
+  )
 }
 
 async function refreshPrototypeAnnotations(fromPolling = false) {
@@ -1044,14 +743,12 @@ async function refreshPrototypeAnnotations(fromPolling = false) {
     // 读取到空远端也保存空快照，避免下次启动把旧 JSON 当成最新数据。
     writeScopedCollaborationCache('annotations', scopeId, next, remote?.sha ?? null, syncedAt, 'synced')
     annotations.value = [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), ...next]
-    setCollaborationSource('annotations', 'gitee', 'success', remote?.legacy ? '已读取主分支旧目录' : '', syncedAt)
+    setCollaborationSource('annotations', remoteSource, 'success', remote?.legacy ? '已读取主分支旧目录' : '', syncedAt)
     annotationSyncStatus.value = 'success'
     annotationSyncLabel.value = '注释已同步'
   } catch (error) {
     if (!mayApply()) return
-    const cached = readScopedCollaborationCache<PrototypeAnnotation[]>('annotations').scopes[scopeId]
-    const message = error instanceof Error ? error.message : '注释同步失败'
-    if (cached) writeScopedCollaborationCache('annotations', scopeId, cached.value, cached.revision, cached.lastRemoteSyncAt, cached.status === 'pending' ? 'pending' : 'stale', message)
+    const { message } = markScopedRefreshError<PrototypeAnnotation[]>('annotations', scopeId, error, '注释同步失败')
     annotationSyncStatus.value = 'error'
     annotationSyncLabel.value = message
     setCollaborationSource('annotations', collaborationSources.value.annotations.source, 'error', message)
@@ -1071,11 +768,11 @@ async function refreshPageDescriptions(fromPolling = false) {
     pageDescriptionManifest.value = manifest?.value ?? null
     if (!remote && manifest?.value.scopes?.[scopeId]) throw new Error('Gitee 当前页面描述不存在')
     const value = remote ? normalizePageDescriptions([{ ...remote.value, screenId, stateId }])[0] : null
-    if (remote && !value) throw new Error('Gitee 页面描述回读内容无效')
-    setPageDescriptionSourceValue('gitee', scopeId, value)
+    if (remote && !value) throw new Error(`${remoteSourceLabel} 页面描述回读内容无效`)
+    setPageDescriptionSourceValue(remoteSource, scopeId, value)
     const cached = readScopedCollaborationCache<PrototypePageDescription | null>('pageDescriptions').scopes[scopeId]
     if (cached?.status === 'pending') {
-      setCollaborationSource('pageDescriptions', 'local-cache', 'idle', '已读取 Gitee，本地缓存仍有待推送修改')
+      setCollaborationSource('pageDescriptions', 'local-cache', 'idle', `已读取 ${remoteSourceLabel}，本地缓存仍有待推送修改`)
       return
     }
     const syncedAt = new Date().toISOString()
@@ -1083,16 +780,14 @@ async function refreshPageDescriptions(fromPolling = false) {
     writeScopedCollaborationCache('pageDescriptions', scopeId, value, remote?.sha ?? null, syncedAt, 'synced')
     setPageDescriptionSourceValue('local-cache', scopeId, value)
     pageDescriptions.value = [...pageDescriptions.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), ...(value ? [value] : [])]
-    if (!pageDescriptionSourceSelectionTouched.value) pageDescriptionSelectedSource.value = 'gitee'
+    if (!pageDescriptionSourceSelectionTouched.value) pageDescriptionSelectedSource.value = remoteSource
     syncPageDescriptionEditor()
-    setCollaborationSource('pageDescriptions', 'gitee', 'success', remote?.legacy ? '已读取主分支旧目录' : '', syncedAt)
+    setCollaborationSource('pageDescriptions', remoteSource, 'success', remote?.legacy ? '已读取主分支旧目录' : '', syncedAt)
     annotationSyncStatus.value = 'success'
     annotationSyncLabel.value = '页面说明已同步'
   } catch (error) {
     if (!mayApply()) return
-    const cached = readScopedCollaborationCache<PrototypePageDescription | null>('pageDescriptions').scopes[scopeId]
-    const message = error instanceof Error ? error.message : '页面描述同步失败'
-    if (cached) writeScopedCollaborationCache('pageDescriptions', scopeId, cached.value, cached.revision, cached.lastRemoteSyncAt, cached.status === 'pending' ? 'pending' : 'stale', message)
+    const { message } = markScopedRefreshError<PrototypePageDescription | null>('pageDescriptions', scopeId, error, '页面描述同步失败')
     annotationSyncStatus.value = 'error'
     annotationSyncLabel.value = message
     setCollaborationSource('pageDescriptions', collaborationSources.value.pageDescriptions.source, 'error', message)
@@ -1114,13 +809,13 @@ async function refreshFlows(fromPolling = false) {
     const remote = await loadRemoteFlows()
     if (!mayApply() || readCollaborationCache('flows')?.status === 'pending') return
     const flows = Array.isArray(remote?.value?.flows) ? remote.value.flows : null
-    if (!remote || !flows) throw new Error('Gitee 流程文件不存在')
+    if (!remote || !flows) throw new Error(`${remoteSourceLabel} 流程数据不存在`)
     rememberRemoteRevision('flows', remote.sha, fromPolling, '流程')
     const syncedAt = new Date().toISOString()
     writeCollaborationCache('flows', flows, remote.sha, syncedAt, 'synced')
     mainFlows.value = flows
     if (!flows.some((flow) => flow.id === selectedFlowId.value)) selectedFlowId.value = flows[0]?.id ?? ''
-    setCollaborationSource('flows', 'gitee', 'success', '', syncedAt)
+    setCollaborationSource('flows', remoteSource, 'success', '', syncedAt)
   } catch (error) {
     if (!mayApply()) return
     const current = readCollaborationCache<MainFlow[]>('flows')
@@ -1140,6 +835,37 @@ async function initializeRemoteCollaborationData() {
   collaborationBootstrapStatus.value = 'running'
   collaborationBootstrapMessage.value = ''
   collaborationBootstrapProgress.value = { current: 0, total: 1, label: '检查初始化状态' }
+  if (isRestProvider) {
+    try {
+      const seedCases = normalizeTestCases(await loadLocalJson<unknown>('test-cases.json', []))
+      const res = await restInitialize({
+        codeBranch: collaborationContext.codeBranch,
+        authorName: author,
+        pageDescriptions: localSeeds.pageDescriptions,
+        annotations: localSeeds.annotations,
+        testCases: seedCases,
+        flows: { version: '1.0.0', flows: localSeeds.flows },
+      })
+      const created = res.summary.pageDescriptions.created
+        + res.summary.annotations.created
+        + res.summary.testCases.created
+        + (res.summary.flows === 'created' ? 1 : 0)
+      const skipped = res.summary.pageDescriptions.unchanged + res.summary.pageDescriptions.protected
+        + res.summary.annotations.unchanged + res.summary.annotations.protected
+        + res.summary.testCases.unchanged + res.summary.testCases.protected
+        + (res.summary.flows === 'created' ? 0 : 1)
+      collaborationBootstrapProgress.value = { current: 1, total: 1, label: '初始化完成' }
+      collaborationBootstrapStatus.value = 'success'
+      collaborationBootstrapMessage.value = created
+        ? `初始化成功：新建 ${created}，跳过 ${skipped}`
+        : `远端已初始化：未重复创建，检查 ${skipped}`
+      await Promise.all([refreshAllCollaborationData(false), useTestCases().refreshTestCases(false)])
+    } catch (error) {
+      collaborationBootstrapStatus.value = 'partial'
+      collaborationBootstrapMessage.value = error instanceof Error ? error.message : '初始化失败'
+    }
+    return
+  }
   const tasks: Array<{ label: string; run: () => Promise<'created' | 'unchanged' | 'protected'> }> = []
   const annotationGroups = new Map<string, PrototypeAnnotation[]>()
   localSeeds.annotations.forEach((annotation) => {
@@ -1239,33 +965,83 @@ function handleAnnotationCanvasClick(event: MouseEvent, screenId: string) {
   annotationDialogMode.value = 'create'
 }
 
-async function submitRemoteAnnotationChange(screenId: string, stateId: string | undefined, operation: AnnotationOperation, transform: (value: PrototypeAnnotation[]) => PrototypeAnnotation[]) {
+function replaceScopeAnnotations(screenId: string, stateId: string | undefined, nextItems: PrototypeAnnotation[]) {
+  const scopeId = annotationScopeId(screenId, stateId)
+  annotations.value = [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), ...nextItems]
+}
+
+function commitAnnotationChangeResult(
+  screenId: string,
+  stateId: string | undefined,
+  saved: PrototypeAnnotation[] | null,
+  nextLocalItems: PrototypeAnnotation[],
+) {
+  const scopeId = annotationScopeId(screenId, stateId)
+  if (saved) {
+    replaceScopeAnnotations(screenId, stateId, saved)
+    return
+  }
+  replaceScopeAnnotations(screenId, stateId, nextLocalItems)
+  updateManifestCount(screenId, stateId, nextLocalItems.length)
+  writeScopedCollaborationCache('annotations', scopeId, nextLocalItems, null, null, 'pending')
+}
+
+async function submitRemoteAnnotationChange(
+  screenId: string,
+  stateId: string | undefined,
+  operation: AnnotationOperation,
+  transform: (value: PrototypeAnnotation[]) => PrototypeAnnotation[],
+  restMutation?: (scopeId: string, author: string) => Promise<unknown>,
+) {
   if (!annotationRemoteReady.value) return null
   refreshVersions.annotations += 1
-  const baseline = annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === annotationScopeId(screenId, stateId))
+  const scopeId = annotationScopeId(screenId, stateId)
+  const author = annotationAuthorName.value.trim() || '未署名'
+  const baseline = annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === scopeId)
   try {
-    const saved = await updateRemoteScreenAnnotations(annotationScopeId(screenId, stateId), annotationAuthorName.value.trim() || '未署名', operation, transform, baseline)
+    if (isRestProvider && restMutation) {
+      await restMutation(scopeId, author)
+      const [saved, manifest] = await Promise.all([restListAnnotations(scopeId), restGetAnnotationsManifest()])
+      const values = normalizeAnnotations(saved.value).map((item) => ({ ...item, screenId, stateId }))
+      annotationManifest.value = manifest
+      replaceScopeAnnotations(screenId, stateId, values)
+      const syncedAt = new Date().toISOString()
+      writeScopedCollaborationCache('annotations', scopeId, values, saved.sha, syncedAt, 'synced')
+      refreshVersions.annotations += 1
+      setCollaborationSource('annotations', 'rest', 'success', '', syncedAt)
+      return values
+    }
+    const saved = await updateRemoteScreenAnnotations(scopeId, author, operation, transform, baseline)
     if (!saved) return null
     const values = normalizeAnnotations(saved.value).map((item) => ({ ...item, screenId, stateId }))
     updateManifestCount(screenId, stateId, values.length)
-    const syncedAt = new Date().toISOString()
-    const merged = [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== annotationScopeId(screenId, stateId)), ...values]
-    writeScopedCollaborationCache('annotations', annotationScopeId(screenId, stateId), values, saved.sha, null, 'pending', undefined, saved.sha)
-    annotations.value = merged
+    replaceScopeAnnotations(screenId, stateId, values)
+    let syncedAt = new Date().toISOString()
     if (annotationManifest.value) {
       try {
-        await saveRemoteAnnotationManifest(annotationManifest.value, annotationAuthorName.value.trim() || '未署名', annotationScopeId(screenId, stateId))
-        const verified = await loadRemoteScreenAnnotations(annotationScopeId(screenId, stateId))
-        if (!verified || verified.sha !== saved.sha || !jsonValuesEqual(verified.value, saved.value)) throw new CollaborationConflictError('注释索引保存期间正文已变化，请刷新后处理草稿')
+        const result = await syncAndVerifyScopeManifest({
+          kind: 'annotations',
+          scopeId,
+          saved,
+          canonical: values,
+          previousLastSyncAt: null,
+          manifest: annotationManifest.value,
+          saveManifest: (next) => saveRemoteAnnotationManifest(next, author, scopeId),
+          reloadScope: () => loadRemoteScreenAnnotations(scopeId),
+          missingManifestError: '注释索引写入失败',
+          conflictError: '注释索引保存期间正文已变化，请刷新后处理草稿',
+        })
+        syncedAt = result.syncedAt
       } catch (error) {
         const message = `注释已保存，但索引同步失败：${error instanceof Error ? error.message : '未知错误'}`
         if (error instanceof CollaborationConflictError) markCollaborationConflict('annotations', message)
         else setCollaborationSource('annotations', 'gitee', 'error', message)
         return undefined
       }
+    } else {
+      writeScopedCollaborationCache('annotations', scopeId, values, saved.sha, syncedAt, 'synced')
     }
     refreshVersions.annotations += 1
-    writeScopedCollaborationCache('annotations', annotationScopeId(screenId, stateId), values, saved.sha, syncedAt, 'synced')
     setCollaborationSource('annotations', 'gitee', 'success', '', syncedAt)
     return values
   } catch (error) {
@@ -1291,18 +1067,19 @@ async function saveAnnotationDraft() {
     createdAt: now,
     updatedAt: now,
   }
-  const saved = await submitRemoteAnnotationChange(draft.screenId, draft.stateId, '新增', (remote) => remote.some((item) => item.id === next.id)
-    ? remote.map((item) => item.id === next.id ? { ...next, createdAt: item.createdAt } : item)
-    : [...remote, next])
+  const saved = await submitRemoteAnnotationChange(
+    draft.screenId,
+    draft.stateId,
+    '新增',
+    (remote) =>
+      remote.some((item) => item.id === next.id)
+        ? remote.map((item) => (item.id === next.id ? { ...next, createdAt: item.createdAt } : item))
+        : [...remote, next],
+    (scopeId, author) => restCreateAnnotation(scopeId, next, author),
+  )
   if (saved === undefined) return
-  if (saved) {
-    annotations.value = [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== annotationScopeId(draft.screenId, draft.stateId)), ...saved]
-  } else {
-    annotations.value = [...annotations.value, next]
-    updateManifestCount(draft.screenId, draft.stateId, currentScreenAnnotations.value.length)
-    writeScopedCollaborationCache('annotations', annotationScopeId(draft.screenId, draft.stateId), currentScreenAnnotations.value, null, null, 'pending')
-    setCollaborationSource('annotations', 'local-cache', 'success', collaborationContext.unavailableReason)
-  }
+  commitAnnotationChangeResult(draft.screenId, draft.stateId, saved, [...currentScreenAnnotations.value, next])
+  if (saved === null) setCollaborationSource('annotations', 'local-cache', 'success', collaborationContext.unavailableReason)
   cancelAnnotationDraft()
 }
 
@@ -1340,10 +1117,26 @@ async function saveAnnotationEdit() {
           updatedAt: now,
         }
       : item
-  const saved = await submitRemoteAnnotationChange(active.screenId, active.stateId, '编辑', (remote) => remote.map(applyEdit))
+  const saved = await submitRemoteAnnotationChange(
+    active.screenId,
+    active.stateId,
+    '编辑',
+    (remote) => remote.map(applyEdit),
+    (scopeId, author) => restPatchAnnotation(scopeId, active.id, {
+      featureName: annotationEditor.value.featureName.trim() || active.featureName,
+      featureDescription: annotationEditor.value.featureDescription.trim() || active.featureDescription,
+      specialNote: annotationEditor.value.specialNote.trim(),
+      color: normalizeAnnotationColor(annotationEditor.value.color) ?? active.color,
+    }, author),
+  )
   if (saved === undefined) return
-  annotations.value = saved ? [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== annotationScopeId(active.screenId, active.stateId)), ...saved] : annotations.value.map(applyEdit)
-  if (saved === null) writeScopedCollaborationCache('annotations', annotationScopeId(active.screenId, active.stateId), annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === annotationScopeId(active.screenId, active.stateId)), null, null, 'pending')
+  const scopeId = annotationScopeId(active.screenId, active.stateId)
+  commitAnnotationChangeResult(
+    active.screenId,
+    active.stateId,
+    saved,
+    annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === scopeId).map(applyEdit),
+  )
   closeAnnotationDialog()
 }
 
@@ -1362,25 +1155,42 @@ async function updateAnnotationPosition(id: string, x: number, y: number) {
         }
       : item
   const movedTarget = applyPosition(target)
-  const saved = await submitRemoteAnnotationChange(target.screenId, target.stateId, '编辑', (remote) =>
-    remote.some((item) => item.id === id) ? remote.map(applyPosition) : [...remote, movedTarget],
+  const saved = await submitRemoteAnnotationChange(
+    target.screenId,
+    target.stateId,
+    '编辑',
+    (remote) => remote.some((item) => item.id === id) ? remote.map(applyPosition) : [...remote, movedTarget],
+    (scopeId, author) => restPatchAnnotation(scopeId, id, { x: movedTarget.x, y: movedTarget.y }, author),
   )
   if (saved === undefined) return false
-  annotations.value = saved
-    ? [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== annotationScopeId(target.screenId, target.stateId)), ...saved]
-    : annotations.value.map(applyPosition)
-  if (saved === null) writeScopedCollaborationCache('annotations', annotationScopeId(target.screenId, target.stateId), annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === annotationScopeId(target.screenId, target.stateId)), null, null, 'pending')
+  const scopeId = annotationScopeId(target.screenId, target.stateId)
+  commitAnnotationChangeResult(
+    target.screenId,
+    target.stateId,
+    saved,
+    annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === scopeId).map(applyPosition),
+  )
   return true
 }
 
 async function removeAnnotation(id: string) {
   const target = annotations.value.find((item) => item.id === id)
   if (!target) return
-  const saved = await submitRemoteAnnotationChange(target.screenId, target.stateId, '删除', (remote) => remote.filter((item) => item.id !== id))
+  const saved = await submitRemoteAnnotationChange(
+    target.screenId,
+    target.stateId,
+    '删除',
+    (remote) => remote.filter((item) => item.id !== id),
+    (scopeId, author) => restDeleteAnnotation(scopeId, id, author),
+  )
   if (saved === undefined) return
-  annotations.value = saved ? [...annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== annotationScopeId(target.screenId, target.stateId)), ...saved] : annotations.value.filter((item) => item.id !== id)
-  if (saved === null) writeScopedCollaborationCache('annotations', annotationScopeId(target.screenId, target.stateId), annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === annotationScopeId(target.screenId, target.stateId)), null, null, 'pending')
-  updateManifestCount(target.screenId, target.stateId, annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === annotationScopeId(target.screenId, target.stateId)).length)
+  const scopeId = annotationScopeId(target.screenId, target.stateId)
+  commitAnnotationChangeResult(
+    target.screenId,
+    target.stateId,
+    saved,
+    annotations.value.filter((item) => annotationScopeId(item.screenId, item.stateId) === scopeId && item.id !== id),
+  )
 }
 
 function showAnnotationPopover(id: string) {
@@ -1461,25 +1271,45 @@ async function savePageDescriptionToGitee(next: PrototypePageDescription, expect
     if (!saved) throw new Error('页面描述写入后未能回读')
     const canonical = normalizePageDescriptions([{ ...saved.value, screenId: next.screenId, stateId: next.stateId }])[0]
     if (!canonical) throw new Error(`页面描述 ${scopeId} 回读内容无效`)
-    // 正文已保存而索引未完成时仍为 pending，重试基线更新为已保存正文的 SHA。
-    writeScopedCollaborationCache('pageDescriptions', scopeId, canonical, saved.sha, previous?.lastRemoteSyncAt ?? null, 'pending', undefined, saved.sha)
-    if (!collaborationEditing.value.pageDescriptions || expectedRevision === undefined) {
-      editBaselines.set(`pageDescriptions:${scopeId}`, saved.sha)
-      if (expectedRevision === undefined && scopeId === currentAnnotationScopeId()) pageDescriptionEditorBaseline = saved.sha
+    let manifest: AnnotationManifest
+    let syncedAt: string
+    if (isRestProvider) {
+      syncedAt = new Date().toISOString()
+      manifest = await restGetPageDescriptionManifest()
+      writeScopedCollaborationCache('pageDescriptions', scopeId, canonical, saved.sha, syncedAt, 'synced')
+      if (!collaborationEditing.value.pageDescriptions || expectedRevision === undefined) {
+        editBaselines.set(`pageDescriptions:${scopeId}`, saved.sha)
+        if (expectedRevision === undefined && scopeId === currentAnnotationScopeId()) pageDescriptionEditorBaseline = saved.sha
+      }
+    } else {
+      const entry = pageDescriptionEntry(canonical)
+      const verified = await syncAndVerifyScopeManifest({
+        kind: 'pageDescriptions',
+        scopeId,
+        saved,
+        canonical,
+        previousLastSyncAt: previous?.lastRemoteSyncAt ?? null,
+        manifest: { projectId: collaborationContext.projectId, updatedAt: entry.updatedAt, scopes: { [scopeId]: entry }, screens: {} },
+        saveManifest: (nextManifest) => saveRemotePageDescriptionManifest(nextManifest, next.authorName ?? '未署名', scopeId),
+        reloadScope: () => loadRemotePageDescription(scopeId),
+        missingManifestError: `页面描述 ${scopeId} 已写入，但 manifest 回读失败`,
+        conflictError: '页面描述索引保存期间正文已变化，请刷新后处理草稿',
+        onBeforeManifest: () => {
+          if (!collaborationEditing.value.pageDescriptions || expectedRevision === undefined) {
+            editBaselines.set(`pageDescriptions:${scopeId}`, saved.sha)
+            if (expectedRevision === undefined && scopeId === currentAnnotationScopeId()) pageDescriptionEditorBaseline = saved.sha
+          }
+        },
+      })
+      manifest = verified.manifest
+      syncedAt = verified.syncedAt
     }
-    const entry = pageDescriptionEntry(canonical)
-    const savedManifest = await saveRemotePageDescriptionManifest({ projectId: collaborationContext.projectId, updatedAt: entry.updatedAt, scopes: { [scopeId]: entry }, screens: {} }, next.authorName ?? '未署名', scopeId)
-    if (!savedManifest) throw new Error(`页面描述 ${scopeId} 已写入，但 manifest 回读失败`)
-    const verified = await loadRemotePageDescription(scopeId)
-    if (!verified || verified.sha !== saved.sha || !jsonValuesEqual(verified.value, saved.value)) throw new CollaborationConflictError('页面描述索引保存期间正文已变化，请刷新后处理草稿')
     refreshVersions.pageDescriptions += 1
-    const syncedAt = new Date().toISOString()
-    writeScopedCollaborationCache('pageDescriptions', scopeId, canonical, saved.sha, syncedAt, 'synced')
-    setPageDescriptionSourceValue('gitee', scopeId, canonical)
+    setPageDescriptionSourceValue(remoteSource, scopeId, canonical)
     setPageDescriptionSourceValue('local-cache', scopeId, canonical)
     pageDescriptions.value = [...pageDescriptions.value.filter((item) => annotationScopeId(item.screenId, item.stateId) !== scopeId), canonical]
-    pageDescriptionManifest.value = savedManifest.value
-    setCollaborationSource('pageDescriptions', 'gitee', 'success', '', syncedAt)
+    pageDescriptionManifest.value = manifest
+    setCollaborationSource('pageDescriptions', remoteSource, 'success', '', syncedAt)
     return true
   } catch (error) {
     const message = error instanceof Error ? error.message : '页面描述保存失败'
@@ -1496,9 +1326,9 @@ async function saveCurrentPageDescription() {
 }
 
 async function pushPageDescriptionSourceToGitee(source: DataSource) {
-  if (source === 'gitee') return false
+  if (source === remoteSource) return false
   if (!collaborationContext.remoteWritable) {
-    setCollaborationSource('pageDescriptions', source, 'error', collaborationContext.unavailableReason || 'Gitee 当前不可写')
+    setCollaborationSource('pageDescriptions', source, 'error', collaborationContext.unavailableReason || `${remoteSourceLabel} 当前不可写`)
     return false
   }
   const scopeId = currentAnnotationScopeId()
@@ -1510,14 +1340,14 @@ async function pushPageDescriptionSourceToGitee(source: DataSource) {
   if (source === 'local-cache') saveCurrentPageDescriptionToCache()
   const saved = await savePageDescriptionToGitee(sourceValue)
   if (saved) {
-    pageDescriptionSelectedSource.value = 'gitee'
+    pageDescriptionSelectedSource.value = remoteSource
     syncPageDescriptionEditor()
   }
   return saved
 }
 
 async function syncPageDescriptionsFromJson(options: PageDescriptionJsonSyncOptions = {}): Promise<PageDescriptionJsonSyncResult> {
-  if (!collaborationContext.remoteWritable) throw new Error(collaborationContext.unavailableReason || 'Gitee 当前不可写')
+  if (!collaborationContext.remoteWritable) throw new Error(collaborationContext.unavailableReason || `${remoteSourceLabel} 当前不可写`)
   if (collaborationEditing.value.pageDescriptions) throw new Error('页面描述正在编辑，请先保存或取消草稿后再同步 JSON')
   refreshVersions.pageDescriptions += 1
   const seed = normalizePageDescriptions(await loadLocalJson<unknown>('page-descriptions.json', []))
@@ -1528,6 +1358,17 @@ async function syncPageDescriptionsFromJson(options: PageDescriptionJsonSyncOpti
   const missing = requested.filter((id) => !byScope.has(id))
   if (missing.length) throw new Error(`page-descriptions.json 未找到 Scope：${missing.join(', ')}`)
   const targets = requested.length ? requested.map((id) => byScope.get(id)!) : [...byScope.values()]
+  if (isRestProvider) {
+    const result = await restSyncPageDescriptions(
+      targets.map((item) => annotationScopeId(item.screenId, item.stateId)),
+      targets,
+      annotationAuthorName.value.trim() || 'sync-cli',
+    )
+    await refreshPageDescriptions(false)
+    const message = `JSON 同步完成：成功 ${result.syncedScopes.length}，跳过 ${result.skippedScopes.length}，失败 ${result.failedScopes.length}`
+    setCollaborationSource('pageDescriptions', 'rest', result.failedScopes.length ? 'error' : 'success', message, result.syncedScopes.length || result.skippedScopes.length ? new Date().toISOString() : undefined)
+    return result
+  }
   pageDescriptionManifest.value = (await loadRemotePageDescriptionManifest())?.value ?? null
   const result: PageDescriptionJsonSyncResult = { syncedScopes: [], skippedScopes: [], failedScopes: [], total: targets.length }
   for (const description of targets) {
@@ -1560,21 +1401,11 @@ async function syncPageDescriptionsFromJson(options: PageDescriptionJsonSyncOpti
 }
 
 function exportAnnotations() {
-  const blob = new Blob([JSON.stringify(annotations.value, null, 2)], { type: 'application/json;charset=utf-8' })
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = 'annotations.json'
-  link.click()
-  URL.revokeObjectURL(link.href)
+  downloadJson(annotations.value, 'annotations.json')
 }
 
 function exportPageDescriptions() {
-  const blob = new Blob([JSON.stringify(pageDescriptions.value, null, 2)], { type: 'application/json;charset=utf-8' })
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = 'page-descriptions.json'
-  link.click()
-  URL.revokeObjectURL(link.href)
+  downloadJson(pageDescriptions.value, 'page-descriptions.json')
 }
 
 function saveAnnotationPollingInterval() {
@@ -1585,7 +1416,7 @@ function saveAnnotationPollingInterval() {
   }
   annotationPollingIntervalSeconds.value = Math.min(MAX_ANNOTATION_POLLING_INTERVAL_SECONDS, Math.max(MIN_ANNOTATION_POLLING_INTERVAL_SECONDS, value))
   annotationPollingIntervalInput.value = String(annotationPollingIntervalSeconds.value)
-  storage()?.setItem(ANNOTATION_POLLING_INTERVAL_STORAGE_KEY, String(annotationPollingIntervalSeconds.value))
+  writeJsonStorage(ANNOTATION_POLLING_INTERVAL_STORAGE_KEY, annotationPollingIntervalSeconds.value)
   annotationPollingNotice.value = '已保存同步间隔'
 }
 
@@ -1646,13 +1477,11 @@ function selectFlow(id: string) {
 }
 
 function stepFlowZoom(delta: number) {
-  flowZoom.value = clampFlowZoom(flowZoom.value + delta)
+  flowPanZoom.zoomByStep(delta)
 }
 
 function resetFlowView() {
-  flowPanX.value = 24
-  flowPanY.value = 24
-  flowZoom.value = 0.42
+  flowPanZoom.reset()
 }
 
 function flowNodeStyle(screen: DisplayScreen) {
@@ -1664,8 +1493,8 @@ function flowNodeStyle(screen: DisplayScreen) {
     y += (flowRowHeight.value.get(r) ?? flowNodeHeight('mobile')) + flowRowGap
   }
   return {
-    left: `${flowPanX.value + (flowRowLabelWidth + x) * flowZoom.value}px`,
-    top: `${flowPanY.value + y * flowZoom.value}px`,
+    left: `${flowPanZoom.offset.x + (flowRowLabelWidth + x) * flowZoom.value}px`,
+    top: `${flowPanZoom.offset.y + y * flowZoom.value}px`,
   }
 }
 
@@ -1675,47 +1504,16 @@ function flowRowLabelStyle(row: number) {
     y += (flowRowHeight.value.get(r) ?? flowNodeHeight('mobile')) + flowRowGap
   }
   return {
-    left: `${flowPanX.value}px`,
-    top: `${flowPanY.value + y * flowZoom.value + 24}px`,
+    left: `${flowPanZoom.offset.x}px`,
+    top: `${flowPanZoom.offset.y + y * flowZoom.value + 24}px`,
     transform: `scale(${flowZoom.value})`,
   }
 }
 
-function startFlowPan(event: MouseEvent) {
-  if ((event.target as HTMLElement).closest('button, input, select, textarea, video')) return
-  isFlowPanning.value = true
-  flowPanStart.value = { x: event.clientX, y: event.clientY, panX: flowPanX.value, panY: flowPanY.value }
-}
-
-function moveFlowPan(event: MouseEvent) {
-  if (!isFlowPanning.value) return
-  flowPanX.value = flowPanStart.value.panX + event.clientX - flowPanStart.value.x
-  flowPanY.value = flowPanStart.value.panY + event.clientY - flowPanStart.value.y
-}
-
-function stopFlowPan() {
-  isFlowPanning.value = false
-}
-
-function zoomFlowAtPoint(event: WheelEvent) {
-  event.preventDefault()
-  const nextZoom = clampFlowZoom(flowZoom.value + (event.deltaY > 0 ? -0.04 : 0.04))
-  if (nextZoom === flowZoom.value) return
-
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const pointerX = event.clientX - rect.left
-  const pointerY = event.clientY - rect.top
-  const worldX = (pointerX - flowPanX.value) / flowZoom.value
-  const worldY = (pointerY - flowPanY.value) / flowZoom.value
-
-  flowZoom.value = nextZoom
-  flowPanX.value = pointerX - worldX * nextZoom
-  flowPanY.value = pointerY - worldY * nextZoom
-}
-
-function clampFlowZoom(value: number) {
-  return Math.min(0.9, Math.max(0.25, Number(value.toFixed(2))))
-}
+const startFlowPan = (event: MouseEvent) => flowPanZoom.startDrag(event)
+const moveFlowPan = (event: MouseEvent) => flowPanZoom.moveDrag(event)
+const stopFlowPan = () => flowPanZoom.stopDrag()
+const zoomFlowAtPoint = (event: WheelEvent) => flowPanZoom.zoomAtWheel(event)
 
 function saveFlowsToSession(flows: MainFlow[]) {
   const next = JSON.parse(JSON.stringify(flows)) as MainFlow[]
@@ -1746,7 +1544,7 @@ async function pushFlowsToGitee(flows: MainFlow[]) {
     setLocalFlowDraftDirty(false)
     editBaselines.set('flows:', saved.sha)
     if (!mainFlows.value.some((flow) => flow.id === selectedFlowId.value)) selectedFlowId.value = mainFlows.value[0]?.id ?? ''
-    setCollaborationSource('flows', 'gitee', 'success', '', syncedAt)
+    setCollaborationSource('flows', remoteSource, 'success', '', syncedAt)
     return true
   } catch (error) {
     const message = error instanceof Error ? error.message : '流程推送失败'
@@ -1757,12 +1555,7 @@ async function pushFlowsToGitee(flows: MainFlow[]) {
 }
 
 function exportFlows(flows = mainFlows.value) {
-  const blob = new Blob([JSON.stringify({ version: '1.0.0', flows }, null, 2)], { type: 'application/json;charset=utf-8' })
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = 'flows.json'
-  link.click()
-  URL.revokeObjectURL(link.href)
+  downloadJson({ version: '1.0.0', flows }, 'flows.json')
 }
 
 export function useFlowEditorContext() {
@@ -1799,6 +1592,8 @@ export function usePrototypeContext() {
     annotationPollingNotice,
     collaborationInitialized,
     collaborationContext,
+    remoteSource,
+    remoteSourceLabel,
     collaborationSources,
     collaborationSourceLabel,
     collaborationSourceTone,

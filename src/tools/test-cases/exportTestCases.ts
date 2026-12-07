@@ -1,5 +1,6 @@
 import type { PrototypeTestCase } from '../../types/prototype'
 import type { TestCaseScope } from './model'
+import { downloadBlob, downloadJson } from '../../utils/dom.mjs'
 
 function workbookRows(testCases: PrototypeTestCase[], scopes: TestCaseScope[]) {
   const scopeMap = new Map(scopes.map((scope) => [scope.id, scope]))
@@ -20,19 +21,8 @@ function workbookRows(testCases: PrototypeTestCase[], scopes: TestCaseScope[]) {
   })
 }
 
-function downloadBlob(blob: Blob, filename: string) {
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = filename
-  link.click()
-  URL.revokeObjectURL(link.href)
-}
-
 export function exportTestCasesJson(testCases: PrototypeTestCase[]) {
-  downloadBlob(
-    new Blob([JSON.stringify({ version: '1.0.0', testCases }, null, 2)], { type: 'application/json;charset=utf-8' }),
-    'test-cases.json',
-  )
+  downloadJson({ version: '1.0.0', testCases }, 'test-cases.json')
 }
 
 export async function buildTestCasesWorkbook(testCases: PrototypeTestCase[], scopes: TestCaseScope[]) {

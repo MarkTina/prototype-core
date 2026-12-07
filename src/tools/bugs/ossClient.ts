@@ -1,4 +1,6 @@
 import { getPrototypeRuntime } from '../../core/productAdapter'
+import { getCollaborationContext } from '../../prototype/collaborationStore'
+import { restUploadImage } from '../../prototype/restApiClient'
 
 const OSS_PREVIEW_PROCESS = 'x-oss-process=image/resize,w_240/quality,q_75'
 
@@ -50,7 +52,7 @@ function buildPolicy(objectKey: string, maxSize: number) {
 }
 
 export function ossUploadEnabled() {
-  return Boolean(getOssConfig())
+  return getCollaborationContext().provider === 'rest' || Boolean(getOssConfig())
 }
 
 export function ossObjectUrl(objectKey: string) {
@@ -60,11 +62,18 @@ export function ossObjectUrl(objectKey: string) {
 }
 
 export function ossPreviewUrl(url: string) {
+  if (!url) return url
+  if (url.includes('/api/v1/uploads/')) {
+    return /[?&]w=\d+/.test(url) ? url : `${url}${url.includes('?') ? '&' : '?'}w=240`
+  }
   if (!/^https?:\/\//i.test(url)) return url
   return `${url}${url.includes('?') ? '&' : '?'}${OSS_PREVIEW_PROCESS}`
 }
 
-export async function uploadImageToOss(objectKey: string, file: Blob) {
+export async function uploadImageToOss(objectKey: string, file: Blob, fileName = 'image.png', purpose: 'bug' | 'bug-history' = 'bug') {
+  if (getCollaborationContext().provider === 'rest') {
+    return restUploadImage(fileName, file, purpose)
+  }
   const config = getOssConfig()
   if (!config) throw new Error('缺少 OSS 上传配置')
   const policy = buildPolicy(objectKey, file.size)

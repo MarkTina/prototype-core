@@ -20,7 +20,8 @@
 
 ## 当前现状与限制
 
-- 内核与移动端/PC 最小示例均可构建，现有自动化测试为 83 项；存储集成测试通过真实源码与模拟 Gitee 覆盖编辑竞态、初始化、冲突、部分成功、断网重启、存储配额失败和 Bug 版本隔离。
+- 内核与移动端/PC 最小示例均可构建，现有自动化测试为 86 项；新增 `pnpm check`（架构/依赖/隔离/密钥守卫 + 工作台设计令牌 + `vue-tsc`）、`pnpm pack:check` 与 `.github/workflows/ci.yml` PR 门禁。存储集成测试通过真实源码与模拟 Gitee 覆盖编辑竞态、初始化、冲突、部分成功、断网重启、存储配额失败和 Bug 版本隔离。
+- 已完成 `docs/CODE-REDUCTION-MANUAL.md` Phase 1–3 前端代码瘦身与模块化拆分，并新增标准 REST API 协作模式（`collaboration.provider: 'rest'` + `apiBaseUrl` + `src/prototype/restApiClient.ts`），与原有 `gitee` 模式双模式兼容；已与本地 Go + SQLite 后端完成全链路联调（初始化、注释/用例记录级并发、页面描述/流程乐观锁 `409`、Bug 原子编号与上传代理）。
 - 内核工具文案由 `src/i18n/coreCopy.ts` 单一中文源管理，注释、页面描述、协作状态、数据源和测试工具不随语言切换；`product.copy.zh/en` 只负责消费者业务文案和业务状态标签。
 - 包可生成 `.tgz`，包含 ESM、声明文件和完整 CSS，不包含产品文件或源仓库配置。
 - 顶部导航展示当前内核包版本，并在应用启动后从 npm `latest` 查询最新版本；查询失败只降级显示，不影响原型主流程。
@@ -148,9 +149,17 @@
 - **影响**: 同一协作上下文共享版本清单，选择留在浏览器，列表、角标与 Excel 均按当前版本。首期不支持改名、删除版本或移动 Bug。
 - **日期**: 2026-11-23。
 
+### DR-20261207-01: 协作层引入双模式 REST API 适配（保留 Gitee 兼容）
+
+- **背景**: 远端协作需从浏览器直连 Gitee 文件 API + 客户端 OSS 签名，升级为带事务与乐观锁的标准 RESTful API + SQLite 后端服务；同时需保证既有 Gitee 消费者与 86 项自动化测试零破坏。
+- **决策**: 在 `PrototypeRuntimeConfig.collaboration` 中扩展 `provider: 'rest'` 与 `apiBaseUrl`，新增 `src/prototype/restApiClient.ts` 统一处理 `/api/v1` 信封、Bearer 鉴权、`If-Match`/`expectedRevision` 乐观锁及上传预签名/代理回退，同时保留 `gitee` 原有链路。
+- **原因**: 双模式适配可在不破坏现有公共 API 和存量消费端的前提下，立即打通与 Go + SQLite 后端的端到端联调与持久化。
+- **影响**: 消费者可通过 `provider: 'rest'` 接入自建协作后端；`examples/basic` 在开发模式下默认连接 `/api/v1` 代理（`?demo=bugs` 或 `?provider=local` 仍可回退纯本地演示）。后续移除 Gitee 兼容层（Phase 4 全量切换）前需单独迁移 `giteeContents` 相关测试与同步 CLI。
+- **日期**: 2026-12-07。
+
 <!-- fresh-meta
-last-updated: 2026-11-26
-trigger-reason: 记录交互模式页面描述阅读栏与窄屏回退
+last-updated: 2026-12-07
+trigger-reason: 完成前端代码瘦身、CI/打包守卫强化与 REST API 双模式联调接入
 updated-by: handoff-maintainer
-next-review: 当 Bug 版本契约变化或首个消费者完成新版本回归时
+next-review: 当移除 Gitee 兼容层（Phase 4 全量切换）或首个消费者接入 REST 协作后
 -->

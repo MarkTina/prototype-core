@@ -56,6 +56,14 @@ export default defineConfig({
     __BUSINESS_APP_BUILT_AT__: JSON.stringify(builtAt),
     __BUSINESS_UPDATE_HISTORY__: JSON.stringify(updateHistory),
   },
-  server: { host: '0.0.0.0' },
+  server: {
+    host: '0.0.0.0',
+    proxy: {
+      '/api': {
+        target: process.env.PROTOTYPE_API_TARGET || 'http://127.0.0.1:8080',
+        changeOrigin: true,
+      },
+    },
+  },
   preview: { host: '0.0.0.0' },
 })

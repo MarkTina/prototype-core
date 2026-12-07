@@ -1,6 +1,7 @@
 import { createSerialQueue, jsonValuesEqual } from '../../prototype/collaborationPolicy'
 import { getCollaborationContext } from '../../prototype/collaborationStore'
 import { readGiteeJson, writeGiteeJson, CollaborationConflictError } from '../../prototype/giteeContents.mjs'
+import { restCreateBugVersion, restListBugs, restListBugVersions } from '../../prototype/restApiClient'
 import { appendBugVersion, defaultBugVersion, isBugVersionId, readBugVersionCatalog, type BugReportVersion } from './bugPolicy'
 import type { ProductBug } from './types'
 
@@ -61,12 +62,28 @@ async function writeGiteeFile(path: string, value: unknown, sha: string | null, 
   }
 }
 
+const isRestMode = () => getCollaborationContext().provider === 'rest'
+
 export async function loadRemoteBugVersions(): Promise<BugRemotePayload<BugReportVersion[]> | null> {
+  if (isRestMode()) {
+    const items = await restListBugVersions()
+    return {
+      value: readBugVersionCatalog(items.filter((item) => item.id !== defaultBugVersion.id)),
+      sha: '',
+      exists: true,
+      legacy: false,
+    }
+  }
   const payload = await requestGiteeFile(`${bugRootPath()}/versions.json`)
   return payload ? { ...payload, value: readBugVersionCatalog(payload.value) } : null
 }
 
 export async function createRemoteBugVersion(operatorName: string, version: BugReportVersion) {
+  if (isRestMode()) {
+    await restCreateBugVersion(version.name, operatorName)
+    const saved = await loadRemoteBugVersions()
+    return saved!
+  }
   return enqueue('bugs:versions', async () => {
     const path = `${bugRootPath()}/versions.json`
     const remote = await loadRemoteBugVersions()
@@ -79,6 +96,10 @@ export async function createRemoteBugVersion(operatorName: string, version: BugR
 }
 
 export async function loadRemoteBugs(versionId = defaultBugVersion.id): Promise<BugRemotePayload<ProductBug[]> | null> {
+  if (isRestMode()) {
+    const res = await restListBugs(versionId)
+    return { value: res.items, sha: '', exists: true, legacy: false }
+  }
   const payload = await loadCurrentRemote(versionId)
   if (!payload) return null
   if (!Array.isArray(payload.value)) throw new Error('Gitee Bug 数据格式无效')

@@ -6,10 +6,23 @@ const CACHE_SCHEMA_VERSION = 3 as const
 const sessionCache = new Map<string, string | null>()
 type FileCacheKind = CollaborationDataKind | 'bugs' | 'bug-versions' | `bugs:${string}`
 
+function storage() {
+  if (typeof window === 'undefined') return null
+  return window.localStorage
+}
+
 function readStored(key: string) {
   if (sessionCache.has(key)) return sessionCache.get(key) ?? null
   try {
     return storage()?.getItem(key) ?? null
+  } catch {
+    return null
+  }
+}
+
+function readParsedStorage<T>(key: string): T | null {
+  try {
+    return JSON.parse(readStored(key) ?? 'null') as T | null
   } catch {
     return null
   }
@@ -30,8 +43,21 @@ function writeStored<T extends { persistence?: 'persistent' | 'session' }>(key: 
   return value
 }
 
+function resolveBaseRevision(
+  status: CollaborationCacheStatus,
+  revision: string | null,
+  baseRevision?: string | null,
+  previous?: { status?: CollaborationCacheStatus; baseRevision?: string | null; revision?: string | null },
+) {
+  if (status !== 'pending') return revision
+  if (baseRevision !== undefined) return baseRevision
+  if (previous?.status === 'pending') return previous.baseRevision !== undefined ? previous.baseRevision : previous.revision ?? null
+  return revision
+}
+
 export interface CollaborationContext {
   provider: string
+  apiBaseUrl: string
   owner: string
   repo: string
   remoteBranch: string
@@ -47,14 +73,17 @@ export interface CollaborationContext {
 export function getCollaborationContext(): CollaborationContext {
   const config = getPrototypeRuntime().collaboration ?? {}
   const provider = config.provider?.trim() ?? ''
+  const apiBaseUrl = (config.apiBaseUrl?.trim() || '/api/v1').replace(/\/+$/, '')
   const owner = config.owner?.trim() ?? ''
   const repo = config.repo?.trim() ?? ''
   const token = config.token?.trim() ?? ''
   const codeBranch = config.codeBranch?.trim() ?? ''
-  const missingConnection = provider !== 'gitee' || !owner || !repo || !token
+  const isRest = provider === 'rest'
+  const missingConnection = isRest ? false : (provider !== 'gitee' || !owner || !repo || !token)
   const missingBranch = !codeBranch
   return {
     provider,
+    apiBaseUrl,
     owner,
     repo,
     token,
@@ -68,28 +97,17 @@ export function getCollaborationContext(): CollaborationContext {
   }
 }
 
-function storage() {
-  if (typeof window === 'undefined') return null
-  return window.localStorage
-}
-
 export function collaborationContextStorageKey(kind: string) {
   const context = getCollaborationContext()
-  return collaborationCacheKey(
-    [context.provider || 'local', context.owner || 'none', context.repo || 'none', context.remoteBranch, context.projectId, context.branchKey],
-    kind,
-  )
+  const namespace = context.provider === 'rest'
+    ? [context.provider, context.apiBaseUrl, 'rest', context.projectId, context.branchKey]
+    : [context.provider || 'local', context.owner || 'none', context.repo || 'none', context.remoteBranch, context.projectId, context.branchKey]
+  return collaborationCacheKey(namespace, kind)
 }
 
-const cacheKey = collaborationContextStorageKey
-
 export function readCollaborationCache<T>(kind: FileCacheKind): CollaborationCacheSnapshot<T> | null {
-  try {
-    const value = JSON.parse(readStored(collaborationContextStorageKey(kind)) ?? 'null') as CollaborationCacheSnapshot<T> | null
-    return value?.schemaVersion === CACHE_SCHEMA_VERSION && 'value' in value ? value : null
-  } catch {
-    return null
-  }
+  const value = readParsedStorage<CollaborationCacheSnapshot<T>>(collaborationContextStorageKey(kind))
+  return value?.schemaVersion === CACHE_SCHEMA_VERSION && 'value' in value ? value : null
 }
 
 export function writeCollaborationCache<T>(
@@ -109,7 +127,7 @@ export function writeCollaborationCache<T>(
     cachedAt: new Date().toISOString(),
     lastRemoteSyncAt,
     status,
-    baseRevision: status === 'pending' ? baseRevision !== undefined ? baseRevision : previous?.status === 'pending' ? previous.baseRevision !== undefined ? previous.baseRevision : previous.revision : revision : revision,
+    baseRevision: resolveBaseRevision(status, revision, baseRevision, previous ?? undefined),
     ...(error ? { error } : {}),
   }
   return writeStored(collaborationContextStorageKey(kind), snapshot)
@@ -118,45 +136,32 @@ export function writeCollaborationCache<T>(
 export function migrateFileCollaborationCache<T>(kind: 'flows' | 'bugs'): CollaborationCacheSnapshot<T> | null {
   const current = readCollaborationCache<T>(kind)
   if (current) return current
-  try {
-    const legacy = JSON.parse(readStored(collaborationContextStorageKey(kind)) ?? 'null') as unknown
-    const value = kind === 'bugs' && Array.isArray(legacy)
-      ? legacy as T
-      : legacy && typeof legacy === 'object' && (legacy as { schemaVersion?: number }).schemaVersion === 2
-        ? (legacy as { value: T }).value
-        : null
-    if (value === null) return null
-    return writeCollaborationCache(kind, value, null, null, 'stale')
-  } catch {
-    return null
-  }
+  const legacy = readParsedStorage<unknown>(collaborationContextStorageKey(kind))
+  const value = kind === 'bugs' && Array.isArray(legacy)
+    ? legacy as T
+    : legacy && typeof legacy === 'object' && (legacy as { schemaVersion?: number }).schemaVersion === 2
+      ? (legacy as { value: T }).value
+      : null
+  return value === null ? null : writeCollaborationCache(kind, value, null, null, 'stale')
 }
 
 export function readLegacyCollaborationCache<T>(kind: CollaborationDataKind | 'bugs') {
-  try {
-    const value = JSON.parse(readStored(collaborationContextStorageKey(kind)) ?? 'null') as { schemaVersion?: number; value?: T; revision?: string | null; lastRemoteSyncAt?: string | null } | null
-    return value?.schemaVersion === 2 && 'value' in value ? value : null
-  } catch {
-    return null
-  }
+  const value = readParsedStorage<{ schemaVersion?: number; value?: T; revision?: string | null; lastRemoteSyncAt?: string | null }>(collaborationContextStorageKey(kind))
+  return value?.schemaVersion === 2 && 'value' in value ? value : null
 }
 
 export function readScopedCollaborationCache<T>(kind: 'annotations' | 'pageDescriptions' | 'testCases'): ScopedCollaborationCacheSnapshot<T> {
-  try {
-    const value = JSON.parse(readStored(cacheKey(kind)) ?? 'null') as ScopedCollaborationCacheSnapshot<T> | null
-    if (value?.schemaVersion === CACHE_SCHEMA_VERSION && value.scopes && !('value' in value)) {
-      Object.values(value.scopes).forEach((entry) => { entry.persistence = value.persistence ?? 'persistent' })
-      return value
-    }
-  } catch {
-    // 无效缓存按空缓存处理。
+  const value = readParsedStorage<ScopedCollaborationCacheSnapshot<T>>(collaborationContextStorageKey(kind))
+  if (value?.schemaVersion === CACHE_SCHEMA_VERSION && value.scopes && !('value' in value)) {
+    Object.values(value.scopes).forEach((entry) => { entry.persistence = value.persistence ?? 'persistent' })
+    return value
   }
   return { schemaVersion: CACHE_SCHEMA_VERSION, scopes: {} }
 }
 
 export function replaceScopedCollaborationCache<T>(kind: 'annotations' | 'pageDescriptions' | 'testCases', scopes: Record<string, CollaborationCacheEntry<T>>) {
   const snapshot: ScopedCollaborationCacheSnapshot<T> = { schemaVersion: CACHE_SCHEMA_VERSION, scopes }
-  writeStored(cacheKey(kind), snapshot)
+  writeStored(collaborationContextStorageKey(kind), snapshot)
   return snapshot
 }
 
@@ -170,24 +175,24 @@ export function writeScopedCollaborationCache<T>(
   error?: string,
   baseRevision?: string | null,
 ) {
+  const key = collaborationContextStorageKey(kind)
   const snapshot = readScopedCollaborationCache<T>(kind)
-  const previous = snapshot.scopes[scopeId]
   const next = upsertScopedCache(snapshot, scopeId, {
     value,
     revision,
     cachedAt: new Date().toISOString(),
     lastRemoteSyncAt,
     status,
-    baseRevision: status === 'pending' ? baseRevision !== undefined ? baseRevision : previous?.status === 'pending' ? previous.baseRevision !== undefined ? previous.baseRevision : previous.revision : revision : revision,
+    baseRevision: resolveBaseRevision(status, revision, baseRevision, snapshot.scopes[scopeId]),
     ...(error ? { error } : {}),
   })
-  writeStored(cacheKey(kind), next)
+  writeStored(key, next)
   next.scopes[scopeId].persistence = next.persistence
-  if (sessionCache.has(cacheKey(kind))) sessionCache.set(cacheKey(kind), JSON.stringify(next))
+  if (sessionCache.has(key)) sessionCache.set(key, JSON.stringify(next))
   return next.scopes[scopeId]
 }
 
 export function removeScopedCollaborationCache(kind: 'annotations' | 'pageDescriptions' | 'testCases', scopeId: string) {
   const snapshot = withoutScopedCache(readScopedCollaborationCache(kind), scopeId)
-  writeStored(cacheKey(kind), snapshot)
+  writeStored(collaborationContextStorageKey(kind), snapshot)
 }

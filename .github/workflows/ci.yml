@@ -1,0 +1,28 @@
+name: CI 架构与质量门禁
+
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - main
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 静态架构、设计与类型检查
+        run: pnpm check
+      - name: 单元测试与集成测试
+        run: pnpm test
+      - name: 构建内核与基础示例
+        run: pnpm build:core && pnpm build:example
+      - name: 发布包白名单与密钥扫描
+        run: pnpm pack:check

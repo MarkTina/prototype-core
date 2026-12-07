@@ -28,7 +28,9 @@ export interface ProductBugAttachment {
 }
 
 export interface ProductBug {
+  uid?: string
   id: string
+  revision?: number
   title: string
   type: BugType
   severity: BugSeverity

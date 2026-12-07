@@ -115,7 +115,8 @@
 .pc-project-name { overflow-wrap: anywhere; font-weight: 700; }
 .pc-rail .core-version-stack, .pc-rail .core-version-stack b { color: var(--pc-on-rail); font-family: var(--pc-mono); }
 .pc-rail .core-version-stack b.text-warning { color: var(--pc-on-rail); text-decoration: underline; }
-.pc-rail .mode-btn { color: inherit; min-height: var(--pc-control); height: auto; border-radius: var(--pc-r-control); gap: var(--pc-s4); white-space: nowrap; }
+.pc-rail .mode-btn { display: inline-flex; align-items: center; justify-content: center; padding: var(--pc-s4) var(--pc-s12); color: inherit; min-height: var(--pc-control); height: auto; border-radius: var(--pc-r-control); gap: var(--pc-s4); white-space: nowrap; }
+.pc-rail .help-nav-btn { padding: 0; }
 .pc-rail .mode-btn:hover { background: color-mix(in srgb, var(--pc-on-rail) 14%, transparent); }
 .pc-rail .mode-btn[aria-pressed='true'], .pc-rail .mode-btn[aria-expanded='true'] { color: var(--pc-text); background: var(--pc-panel); font-weight: 700; }
 .pc-workbench .pc-rail :is(.mode-btn, .project-title-btn):focus-visible { outline-color: var(--pc-on-rail); }

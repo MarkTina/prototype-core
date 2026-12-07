@@ -15,7 +15,15 @@ import {
   readScopedCollaborationCache,
   writeScopedCollaborationCache,
 } from '../../prototype/collaborationStore'
+import {
+  restCreateTestCase,
+  restDeleteTestCase,
+  restGetTestCasesManifest,
+  restListTestCases,
+  restUpdateTestCase,
+} from '../../prototype/restApiClient'
 import { jsonValuesEqual } from '../../prototype/collaborationPolicy'
+import { buildScopedManifest, markScopedRefreshError, syncAndVerifyScopeManifest } from '../../prototype/scopedSync'
 import {
   applyTestCaseChange,
   buildTestCaseManifest,
@@ -34,6 +42,9 @@ const editing = ref(false)
 const sourceState = ref<CollaborationSourceState>({ source: 'local-seed', status: 'idle' })
 const product = getPrototypeProduct()
 const collaboration = getCollaborationContext()
+const isRestProvider = collaboration.provider === 'rest'
+const remoteSource = isRestProvider ? 'rest' : 'gitee'
+const remoteLabel = isRestProvider ? '云端接口' : 'Gitee'
 let refreshVersion = 0
 
 function setSource(source: CollaborationSourceState['source'], status: CollaborationSourceState['status'], message = '', syncedAt?: string) {
@@ -58,17 +69,11 @@ function replaceScope(scopeId: string, value: PrototypeTestCase[]) {
 }
 
 function updateLocalManifest(scopeId: string, count: number) {
-  const now = new Date().toISOString()
   const screenId = scopeId.split('__')[0]
-  const existing = testCaseManifest.value ?? { projectId: collaboration.projectId, updatedAt: now, scopes: {}, screens: {} }
-  const scopes = { ...(existing.scopes ?? {}), [scopeId]: { count, updatedAt: now } }
-  const screenCount = Object.entries(scopes).reduce((total, [id, entry]) => total + (id === screenId || id.startsWith(`${screenId}__`) ? entry.count : 0), 0)
-  testCaseManifest.value = {
-    ...existing,
-    updatedAt: now,
-    scopes,
-    screens: { ...existing.screens, [screenId]: { count: screenCount, updatedAt: now } },
-  }
+  const screenScopeIds = [...new Set([...Object.keys(testCaseManifest.value?.scopes ?? {}), scopeId])].filter(
+    (id) => id === screenId || id.startsWith(`${screenId}__`),
+  )
+  testCaseManifest.value = buildScopedManifest(testCaseManifest.value, collaboration.projectId, screenId, scopeId, { count }, screenScopeIds)
 }
 
 async function initializeRemoteTestCaseData(authorName = '初始化工具') {
@@ -134,30 +139,29 @@ async function refreshTestCases(fromPolling = false) {
     const cached = readScopedCollaborationCache<PrototypeTestCase[]>('testCases').scopes[scopeId]
     if (!remote && !manifest?.value.scopes?.[scopeId]) {
       if (cached?.status === 'pending') {
-        setSource('local-cache', 'idle', 'Gitee 当前 Scope 不存在，本地缓存待推送')
+        setSource('local-cache', 'idle', `${remoteLabel} 当前 Scope 不存在，本地缓存待推送`)
         return
       }
       writeScopedCollaborationCache('testCases', scopeId, [], null, new Date().toISOString(), 'synced')
       replaceScope(scopeId, [])
-      setSource('gitee', 'success', '', new Date().toISOString())
+      setSource(remoteSource, 'success', '', new Date().toISOString())
       return
     }
-    if (!remote) throw new Error(`Gitee 测试用例文件不存在：${scopeId}`)
+    if (!remote) throw new Error(`${remoteLabel} 测试用例数据不存在：${scopeId}`)
     const [screenId, stateId] = scopeId.split('__')
     const canonical = normalizeTestCases(remote.value).map((item) => ({ ...item, screenId, stateId }))
     const syncedAt = new Date().toISOString()
     if (cached?.status === 'pending') {
-      setSource('local-cache', 'idle', '已读取 Gitee，本地缓存仍有待推送修改', syncedAt)
+      setSource('local-cache', 'idle', `已读取 ${remoteLabel}，本地缓存仍有待推送修改`, syncedAt)
       return
     }
     writeScopedCollaborationCache('testCases', scopeId, canonical, remote.sha, syncedAt, 'synced')
     replaceScope(scopeId, canonical)
-    setSource('gitee', 'success', '', syncedAt)
+    setSource(remoteSource, 'success', '', syncedAt)
   } catch (error) {
     if (!mayApply()) return
-    const cached = readScopedCollaborationCache<PrototypeTestCase[]>('testCases').scopes[scopeId]
-    if (cached) writeScopedCollaborationCache('testCases', scopeId, cached.value, cached.revision, cached.lastRemoteSyncAt, cached.status === 'pending' ? 'pending' : 'stale', error instanceof Error ? error.message : '测试用例同步失败')
-    setSource(cached ? 'local-cache' : sourceState.value.source, 'error', error instanceof Error ? error.message : '测试用例同步失败')
+    const { cached, message } = markScopedRefreshError<PrototypeTestCase[]>('testCases', scopeId, error, '测试用例同步失败')
+    setSource(cached ? 'local-cache' : sourceState.value.source, 'error', message)
   }
 }
 
@@ -177,6 +181,20 @@ async function saveTestCase(operation: TestCaseOperation, target: PrototypeTestC
   }
   setSource(sourceState.value.source, 'syncing')
   try {
+    if (isRestProvider) {
+      if (operation === '新增') await restCreateTestCase(target, author)
+      else if (operation === '编辑') await restUpdateTestCase(target, author)
+      else await restDeleteTestCase(target.id, author)
+      const [latest, manifest] = await Promise.all([restListTestCases(scopeId), restGetTestCasesManifest()])
+      const canonical = normalizeTestCases(latest.value).map((item) => ({ ...item, screenId: target.screenId, stateId: target.stateId }))
+      const syncedAt = new Date().toISOString()
+      replaceScope(scopeId, canonical)
+      testCaseManifest.value = manifest
+      writeScopedCollaborationCache('testCases', scopeId, canonical, latest.sha, syncedAt, 'synced')
+      refreshVersion += 1
+      setSource('rest', 'success', '', syncedAt)
+      return true
+    }
     const saved = await updateRemoteTestCases(scopeId, author, operation, (remote) => {
       const normalized = normalizeTestCases(remote)
       const current = normalized.find((item) => item.id === target.id)
@@ -186,18 +204,25 @@ async function saveTestCase(operation: TestCaseOperation, target: PrototypeTestC
     })
     if (!saved) throw new Error('测试用例写入后未能回读')
     const canonical = normalizeTestCases(saved.value).map((item) => ({ ...item, screenId: target.screenId, stateId: target.stateId }))
-    const syncedAt = new Date().toISOString()
     replaceScope(scopeId, canonical)
     updateLocalManifest(scopeId, canonical.length)
-    writeScopedCollaborationCache('testCases', scopeId, canonical, saved.sha, null, 'pending', undefined, saved.sha)
-    if (!testCaseManifest.value) testCaseManifest.value = buildTestCaseManifest(collaboration.projectId, testCases.value, syncedAt)
-    const savedManifest = await saveRemoteTestCaseManifest(testCaseManifest.value, author, scopeId)
-    if (!savedManifest) throw new Error(`测试用例 ${scopeId} 已写入，但 manifest 回读失败`)
-    const verified = await loadRemoteTestCases(scopeId)
-    if (!verified || verified.sha !== saved.sha || !jsonValuesEqual(verified.value, saved.value)) throw new CollaborationConflictError('测试用例索引保存期间正文已变化，请刷新后处理草稿')
+    const { manifest, syncedAt } = await syncAndVerifyScopeManifest({
+      kind: 'testCases',
+      scopeId,
+      saved,
+      canonical,
+      previousLastSyncAt: null,
+      manifest: testCaseManifest.value ?? buildTestCaseManifest(collaboration.projectId, testCases.value, new Date().toISOString()),
+      saveManifest: (next) => saveRemoteTestCaseManifest(next, author, scopeId),
+      reloadScope: () => loadRemoteTestCases(scopeId),
+      missingManifestError: `测试用例 ${scopeId} 已写入，但 manifest 回读失败`,
+      conflictError: '测试用例索引保存期间正文已变化，请刷新后处理草稿',
+      onBeforeManifest: () => {
+        if (!testCaseManifest.value) testCaseManifest.value = buildTestCaseManifest(collaboration.projectId, testCases.value, new Date().toISOString())
+      },
+    })
     refreshVersion += 1
-    testCaseManifest.value = savedManifest.value
-    writeScopedCollaborationCache('testCases', scopeId, canonical, saved.sha, syncedAt, 'synced')
+    testCaseManifest.value = manifest
     setSource('gitee', 'success', '', syncedAt)
     return true
   } catch (error) {
@@ -209,6 +234,12 @@ async function saveTestCase(operation: TestCaseOperation, target: PrototypeTestC
 
 async function loadAllTestCasesForExport() {
   if (!collaboration.remoteReadable) return orderTestCases(testCases.value, scopes('zh'))
+  if (isRestProvider) {
+    const [manifest, remoteAll] = await Promise.all([restGetTestCasesManifest(), restListTestCases()])
+    testCaseManifest.value = manifest
+    const normalized = normalizeTestCases(remoteAll.value)
+    return orderTestCases(normalized, buildTestCaseScopes(product.pages, product.states, product.copy.zh, normalized))
+  }
   const manifest = await loadRemoteTestCaseManifest()
   if (!manifest) throw new Error('Gitee 测试用例 manifest 不存在，无法确认整体导出范围')
   const failures: string[] = []

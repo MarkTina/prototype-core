@@ -2,6 +2,17 @@ import type { AnnotationManifest, CollaborationDataKind, MainFlow, PrototypeAnno
 import { getCollaborationContext, readCollaborationCache, readScopedCollaborationCache } from './collaborationStore'
 import { createSerialQueue, remoteInitializationDecision, jsonValuesEqual } from './collaborationPolicy'
 import { CollaborationConflictError, readGiteeJson, writeGiteeJson, validateCollaborationManifest } from './giteeContents.mjs'
+import {
+  restGetAnnotationsManifest,
+  restGetFlows,
+  restGetPageDescription,
+  restGetPageDescriptionManifest,
+  restGetTestCasesManifest,
+  restListAnnotations,
+  restListTestCases,
+  restPutFlows,
+  restPutPageDescription,
+} from './restApiClient'
 export { CollaborationConflictError } from './giteeContents.mjs'
 
 export interface RemotePayload<T> {
@@ -13,11 +24,9 @@ export interface RemotePayload<T> {
 export type AnnotationOperation = '新增' | '编辑' | '删除' | '同步索引'
 export type PageDescriptionOperation = '保存' | '同步索引'
 export type TestCaseOperation = '新增' | '编辑' | '删除'
-
-const enqueue = createSerialQueue()
-
 export type RemoteInitializationResult = 'created' | 'unchanged' | 'protected'
 
+const enqueue = createSerialQueue()
 export const annotationRemoteEnabled = getCollaborationContext().remoteReadable
 
 function kindPath(kind: CollaborationDataKind) {
@@ -29,22 +38,19 @@ function kindPath(kind: CollaborationDataKind) {
 function dataPath(kind: CollaborationDataKind, scopeId?: string) {
   const context = getCollaborationContext()
   const base = `projects/${context.projectId}/branches/${context.branchKey}`
-  if (kind === 'flows') return `${base}/flows.json`
-  return `${base}/${kindPath(kind)}/${scopeId ?? 'manifest'}.json`
+  return kind === 'flows' ? `${base}/flows.json` : `${base}/${kindPath(kind)}/${scopeId ?? 'manifest'}.json`
 }
 
 function legacyPath(kind: CollaborationDataKind, scopeId?: string) {
-  const context = getCollaborationContext()
+  const { projectId } = getCollaborationContext()
   if (kind === 'flows' || kind === 'testCases') return null
-  if (kind === 'annotations' && !scopeId) return `projects/${context.projectId}/manifest.json`
-  if (kind === 'annotations') return `projects/${context.projectId}/annotations/${scopeId}.json`
-  if (!scopeId) return `projects/${context.projectId}/page-descriptions/manifest.json`
-  return `projects/${context.projectId}/page-descriptions/${scopeId}.json`
+  if (kind === 'annotations') return scopeId ? `projects/${projectId}/annotations/${scopeId}.json` : `projects/${projectId}/manifest.json`
+  return scopeId ? `projects/${projectId}/page-descriptions/${scopeId}.json` : `projects/${projectId}/page-descriptions/manifest.json`
 }
 
 function initializationMarkerPath() {
-  const context = getCollaborationContext()
-  return `projects/${context.projectId}/branches/${context.branchKey}/initialization.json`
+  const { projectId, branchKey } = getCollaborationContext()
+  return `projects/${projectId}/branches/${branchKey}/initialization.json`
 }
 
 async function requestGiteeFile(path: string): Promise<RemotePayload<unknown> | null> {
@@ -60,8 +66,7 @@ async function loadRemote<T>(kind: CollaborationDataKind, scopeId?: string): Pro
     validateRemoteShape(kind, scopeId, current.value)
     return current as RemotePayload<T>
   }
-  const context = getCollaborationContext()
-  if (context.codeBranch !== 'main') return null
+  if (getCollaborationContext().codeBranch !== 'main') return null
   const fallbackPath = legacyPath(kind, scopeId)
   if (!fallbackPath) return null
   const legacy = await requestGiteeFile(fallbackPath)
@@ -77,10 +82,12 @@ function validateRemoteShape(kind: CollaborationDataKind, scopeId: string | unde
   }
 }
 
-async function writeGiteeFile(path: string, value: unknown, sha: string | null, message: string) {
+async function writeAndVerifyJson<T>(path: string, value: T, sha: string | null, message: string, errorMessage: string): Promise<RemotePayload<T>> {
   const context = getCollaborationContext()
-  if (!context.remoteWritable) return
-  await writeGiteeJson(context, path, value, sha, message)
+  if (context.remoteWritable) await writeGiteeJson(context, path, value, sha, message)
+  const saved = await requestGiteeFile(path)
+  if (!saved || !jsonValuesEqual(saved.value, value)) throw new Error(errorMessage)
+  return saved as RemotePayload<T>
 }
 
 function commitMessage(scopeId: string, authorName: string, operation: string, kind: CollaborationDataKind) {
@@ -90,28 +97,20 @@ function commitMessage(scopeId: string, authorName: string, operation: string, k
 
 async function saveRemote<T>(kind: 'pageDescriptions' | 'flows', value: T, scopeId: string, authorName: string, operation: string, expectedRevision?: string | null) {
   return enqueue(`${kind}:${scopeId}`, async () => {
-    const current = await requestGiteeFile(dataPath(kind, scopeId || undefined))
+    const path = dataPath(kind, scopeId || undefined)
+    const current = await requestGiteeFile(path)
     const existing = current ?? await loadRemote<T>(kind, scopeId || undefined)
     const cached = kind === 'flows' ? readCollaborationCache(kind) : readScopedCollaborationCache(kind).scopes[scopeId]
     const baseline = expectedRevision !== undefined ? expectedRevision : cached?.baseRevision !== undefined ? cached.baseRevision : cached?.revision ?? null
     // 内容相同可恢复索引；有差异时必须核对编辑基线，不能用最新 SHA 替旧草稿解锁。
     if (existing && jsonValuesEqual(existing.value, value)) return existing as RemotePayload<T>
     if ((existing?.sha ?? null) !== baseline) throw new CollaborationConflictError()
-    await writeGiteeFile(dataPath(kind, scopeId || undefined), value, current?.sha ?? null, commitMessage(scopeId || 'all', authorName, operation, kind))
-    const saved = await requestGiteeFile(dataPath(kind, scopeId || undefined))
-    if (!saved || !jsonValuesEqual(saved.value, value)) throw new Error('Gitee 写入后精确回读不一致')
-    return saved as RemotePayload<T>
+    return writeAndVerifyJson(path, value, current?.sha ?? null, commitMessage(scopeId || 'all', authorName, operation, kind), 'Gitee 写入后精确回读不一致')
   })
 }
 
-export function ensureRemoteData(
-  kind: CollaborationDataKind,
-  scopeId: string | undefined,
-  value: unknown,
-  authorName: string,
-): Promise<RemoteInitializationResult> {
-  const key = `${kind}:${scopeId ?? 'root'}:initialize`
-  return enqueue(key, async () => {
+export function ensureRemoteData(kind: CollaborationDataKind, scopeId: string | undefined, value: unknown, authorName: string): Promise<RemoteInitializationResult> {
+  return enqueue(`${kind}:${scopeId ?? 'root'}:initialize`, async () => {
     const path = dataPath(kind, scopeId)
     const current = await requestGiteeFile(path)
     const existing = current ?? await loadRemote(kind, scopeId)
@@ -120,9 +119,7 @@ export function ensureRemoteData(
       validateRemoteShape(kind, scopeId, existing.value)
       return remoteInitializationDecision(existing.value, value)
     }
-    await writeGiteeFile(path, value, null, commitMessage(scopeId ?? 'all', authorName, '初始化', kind))
-    const saved = await requestGiteeFile(path)
-    if (!saved || !jsonValuesEqual(saved.value, value)) throw new Error('Gitee 初始化后精确回读不一致')
+    await writeAndVerifyJson(path, value, null, commitMessage(scopeId ?? 'all', authorName, '初始化', kind), 'Gitee 初始化后精确回读不一致')
     return 'created'
   })
 }
@@ -136,17 +133,16 @@ export function ensureRemoteInitializationMarker(value: unknown, authorName: str
     const path = initializationMarkerPath()
     const current = await requestGiteeFile(path)
     if (current) return remoteInitializationDecision(current.value, value)
-    await writeGiteeFile(path, value, null, commitMessage('all', authorName, '初始化完成', 'flows'))
-    const saved = await requestGiteeFile(path)
-    if (!saved || !jsonValuesEqual(saved.value, value)) throw new Error('Gitee 初始化标记回读不一致')
+    await writeAndVerifyJson(path, value, null, commitMessage('all', authorName, '初始化完成', 'flows'), 'Gitee 初始化标记回读不一致')
     return 'created' as const
   })
 }
 
 async function saveManifest(kind: 'annotations' | 'pageDescriptions' | 'testCases', manifest: AnnotationManifest, authorName: string, scopeId: string) {
   return enqueue(`${kind}:manifest`, async () => {
+    const path = dataPath(kind)
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const current = await requestGiteeFile(dataPath(kind))
+      const current = await requestGiteeFile(path)
       const legacy = !current && getCollaborationContext().codeBranch === 'main' ? await loadRemote<AnnotationManifest>(kind) : null
       const remoteManifest = (current ?? legacy)?.value as AnnotationManifest | undefined
       if (remoteManifest !== undefined) validateRemoteShape(kind, undefined, remoteManifest)
@@ -165,10 +161,7 @@ async function saveManifest(kind: 'annotations' | 'pageDescriptions' | 'testCase
         return (current ?? legacy) as RemotePayload<AnnotationManifest>
       }
       try {
-        await writeGiteeFile(dataPath(kind), next, current?.sha ?? null, commitMessage(scopeId, authorName, '同步索引', kind))
-        const saved = await requestGiteeFile(dataPath(kind))
-        if (!saved || !jsonValuesEqual(saved.value, next)) throw new Error('Gitee 索引写入后精确回读不一致')
-        return saved as RemotePayload<AnnotationManifest>
+        return await writeAndVerifyJson(path, next, current?.sha ?? null, commitMessage(scopeId, authorName, '同步索引', kind), 'Gitee 索引写入后精确回读不一致')
       } catch (error) {
         if (!(error instanceof CollaborationConflictError) || attempt === 1) throw error
       }
@@ -177,26 +170,21 @@ async function saveManifest(kind: 'annotations' | 'pageDescriptions' | 'testCase
   })
 }
 
-export function loadRemoteAnnotationManifest() {
-  return loadRemote<AnnotationManifest>('annotations')
-}
-
-export function loadRemoteScreenAnnotations(scopeId: string) {
-  return loadRemote<PrototypeAnnotation[]>('annotations', scopeId)
-}
-
-export async function updateRemoteScreenAnnotations(
+async function updateRemoteScopedArray<T extends { id: string }>(
+  kind: 'annotations' | 'testCases',
   scopeId: string,
   authorName: string,
-  operation: AnnotationOperation,
-  transform: (remoteValue: PrototypeAnnotation[]) => PrototypeAnnotation[],
-  expected?: PrototypeAnnotation[],
+  operation: string,
+  transform: (remoteValue: T[]) => T[],
+  mismatchError: string,
+  expected?: T[],
 ) {
-  return enqueue(`annotations:${scopeId}`, async () => {
-    const current = await requestGiteeFile(dataPath('annotations', scopeId))
-    const legacy = !current && getCollaborationContext().codeBranch === 'main' ? await loadRemoteScreenAnnotations(scopeId) : null
+  return enqueue(`${kind}:${scopeId}`, async () => {
+    const path = dataPath(kind, scopeId)
+    const current = await requestGiteeFile(path)
+    const legacy = !current && kind === 'annotations' && getCollaborationContext().codeBranch === 'main' ? await loadRemoteScreenAnnotations(scopeId) : null
     const remoteValue = (current ?? legacy)?.value
-    if (remoteValue !== undefined) validateRemoteShape('annotations', scopeId, remoteValue)
+    if (remoteValue !== undefined) validateRemoteShape(kind, scopeId, remoteValue)
     if (expected) {
       const desired = transform(expected)
       const ids = new Set([...expected, ...desired].map((item) => item.id))
@@ -204,71 +192,46 @@ export async function updateRemoteScreenAnnotations(
         const before = expected.find((item) => item.id === id)
         const after = desired.find((item) => item.id === id)
         const remote = Array.isArray(remoteValue) ? remoteValue.find((item) => item.id === id) : undefined
-        if (!jsonValuesEqual(before, after) && !jsonValuesEqual(remote, after) && !jsonValuesEqual(remote, before)) throw new CollaborationConflictError('该注释已被其他协作者修改，请刷新后处理草稿')
+        if (!jsonValuesEqual(before, after) && !jsonValuesEqual(remote, after) && !jsonValuesEqual(remote, before)) {
+          throw new CollaborationConflictError('该注释已被其他协作者修改，请刷新后处理草稿')
+        }
       }
     }
-    const next = transform(Array.isArray(remoteValue) ? remoteValue as PrototypeAnnotation[] : [])
-    await writeGiteeFile(dataPath('annotations', scopeId), next, current?.sha ?? null, commitMessage(scopeId, authorName, operation, 'annotations'))
-    const saved = await requestGiteeFile(dataPath('annotations', scopeId))
-    if (!saved || !jsonValuesEqual(saved.value, next)) throw new Error('注释写入后精确回读不一致')
-    return saved as RemotePayload<PrototypeAnnotation[]>
+    const next = transform(Array.isArray(remoteValue) ? (remoteValue as T[]) : [])
+    return writeAndVerifyJson(path, next, current?.sha ?? null, commitMessage(scopeId, authorName, operation, kind), mismatchError)
   })
 }
 
-export async function saveRemoteAnnotationManifest(manifest: AnnotationManifest, authorName: string, scopeId: string) {
-  return saveManifest('annotations', manifest, authorName, scopeId)
-}
+const isRestMode = () => getCollaborationContext().provider === 'rest'
 
-export function loadRemotePageDescriptionManifest() {
-  return loadRemote<AnnotationManifest>('pageDescriptions')
-}
+export const loadRemoteAnnotationManifest = async (): Promise<RemotePayload<AnnotationManifest> | null> =>
+  isRestMode() ? { value: await restGetAnnotationsManifest(), sha: '', legacy: false } : loadRemote<AnnotationManifest>('annotations')
+export const loadRemoteScreenAnnotations = (scopeId: string) =>
+  isRestMode() ? restListAnnotations(scopeId) : loadRemote<PrototypeAnnotation[]>('annotations', scopeId)
+export const updateRemoteScreenAnnotations = (scopeId: string, authorName: string, operation: AnnotationOperation, transform: (remoteValue: PrototypeAnnotation[]) => PrototypeAnnotation[], expected?: PrototypeAnnotation[]) =>
+  updateRemoteScopedArray('annotations', scopeId, authorName, operation, transform, '注释写入后精确回读不一致', expected)
+export const saveRemoteAnnotationManifest = async (manifest: AnnotationManifest, authorName: string, scopeId: string): Promise<RemotePayload<AnnotationManifest> | null> =>
+  isRestMode() ? { value: await restGetAnnotationsManifest(), sha: '', legacy: false } : saveManifest('annotations', manifest, authorName, scopeId)
 
-export function loadRemotePageDescription(scopeId: string) {
-  return loadRemote<PrototypePageDescription>('pageDescriptions', scopeId)
-}
+export const loadRemotePageDescriptionManifest = async (): Promise<RemotePayload<AnnotationManifest> | null> =>
+  isRestMode() ? { value: await restGetPageDescriptionManifest(), sha: '', legacy: false } : loadRemote<AnnotationManifest>('pageDescriptions')
+export const loadRemotePageDescription = (scopeId: string) =>
+  isRestMode() ? restGetPageDescription(scopeId) : loadRemote<PrototypePageDescription>('pageDescriptions', scopeId)
+export const saveRemotePageDescription = (scopeId: string, authorName: string, value: PrototypePageDescription, expectedRevision?: string | null) =>
+  isRestMode() ? restPutPageDescription(scopeId, authorName, value, expectedRevision) : saveRemote('pageDescriptions', value, scopeId, authorName, '保存', expectedRevision)
+export const saveRemotePageDescriptionManifest = async (manifest: AnnotationManifest, authorName: string, scopeId: string): Promise<RemotePayload<AnnotationManifest> | null> =>
+  isRestMode() ? { value: await restGetPageDescriptionManifest(), sha: '', legacy: false } : saveManifest('pageDescriptions', manifest, authorName, scopeId)
 
-export function saveRemotePageDescription(scopeId: string, authorName: string, value: PrototypePageDescription, expectedRevision?: string | null) {
-  return saveRemote('pageDescriptions', value, scopeId, authorName, '保存', expectedRevision)
-}
+export const loadRemoteTestCaseManifest = async (): Promise<RemotePayload<AnnotationManifest> | null> =>
+  isRestMode() ? { value: await restGetTestCasesManifest(), sha: '', legacy: false } : loadRemote<AnnotationManifest>('testCases')
+export const loadRemoteTestCases = (scopeId?: string) =>
+  isRestMode() ? restListTestCases(scopeId) : loadRemote<PrototypeTestCase[]>('testCases', scopeId)
+export const updateRemoteTestCases = (scopeId: string, authorName: string, operation: TestCaseOperation, transform: (remoteValue: PrototypeTestCase[]) => PrototypeTestCase[]) =>
+  updateRemoteScopedArray('testCases', scopeId, authorName, operation, transform, '测试用例写入后精确回读不一致')
+export const saveRemoteTestCaseManifest = async (manifest: AnnotationManifest, authorName: string, scopeId: string): Promise<RemotePayload<AnnotationManifest> | null> =>
+  isRestMode() ? { value: await restGetTestCasesManifest(), sha: '', legacy: false } : saveManifest('testCases', manifest, authorName, scopeId)
 
-export function saveRemotePageDescriptionManifest(manifest: AnnotationManifest, authorName: string, scopeId: string) {
-  return saveManifest('pageDescriptions', manifest, authorName, scopeId)
-}
-
-export function loadRemoteTestCaseManifest() {
-  return loadRemote<AnnotationManifest>('testCases')
-}
-
-export function loadRemoteTestCases(scopeId: string) {
-  return loadRemote<PrototypeTestCase[]>('testCases', scopeId)
-}
-
-export async function updateRemoteTestCases(
-  scopeId: string,
-  authorName: string,
-  operation: TestCaseOperation,
-  transform: (remoteValue: PrototypeTestCase[]) => PrototypeTestCase[],
-) {
-  return enqueue(`testCases:${scopeId}`, async () => {
-    const current = await requestGiteeFile(dataPath('testCases', scopeId))
-    const remoteValue = current?.value
-    if (remoteValue !== undefined) validateRemoteShape('testCases', scopeId, remoteValue)
-    const next = transform(Array.isArray(remoteValue) ? remoteValue as PrototypeTestCase[] : [])
-    await writeGiteeFile(dataPath('testCases', scopeId), next, current?.sha ?? null, commitMessage(scopeId, authorName, operation, 'testCases'))
-    const saved = await requestGiteeFile(dataPath('testCases', scopeId))
-    if (!saved || !jsonValuesEqual(saved.value, next)) throw new Error('测试用例写入后精确回读不一致')
-    return saved as RemotePayload<PrototypeTestCase[]>
-  })
-}
-
-export function saveRemoteTestCaseManifest(manifest: AnnotationManifest, authorName: string, scopeId: string) {
-  return saveManifest('testCases', manifest, authorName, scopeId)
-}
-
-export function loadRemoteFlows() {
-  return loadRemote<{ version?: string; flows?: MainFlow[] }>('flows')
-}
-
-export function saveRemoteFlows(authorName: string, flows: MainFlow[], expectedRevision?: string | null) {
-  return saveRemote('flows', { version: '1.0.0', flows }, '', authorName, '保存', expectedRevision)
-}
+export const loadRemoteFlows = () =>
+  isRestMode() ? restGetFlows() : loadRemote<{ version?: string; flows?: MainFlow[] }>('flows')
+export const saveRemoteFlows = (authorName: string, flows: MainFlow[], expectedRevision?: string | null) =>
+  isRestMode() ? restPutFlows(authorName, flows, expectedRevision) : saveRemote('flows', { version: '1.0.0', flows }, '', authorName, '保存', expectedRevision)

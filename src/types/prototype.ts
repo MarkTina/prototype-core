@@ -4,7 +4,7 @@ export type Mode = 'interactive' | 'overview' | 'flow'
 export type Lang = 'zh' | 'en'
 export type MainFlowId = string
 export type CollaborationDataKind = 'annotations' | 'pageDescriptions' | 'testCases' | 'flows'
-export type DataSource = 'gitee' | 'local-cache' | 'local-seed'
+export type DataSource = 'gitee' | 'rest' | 'local-cache' | 'local-seed'
 export type CollaborationSyncStatus = 'idle' | 'syncing' | 'success' | 'error' | 'conflict'
 export type CollaborationCacheStatus = 'synced' | 'pending' | 'stale' | 'error'
 

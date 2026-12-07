@@ -103,7 +103,7 @@ const visibleCases = computed(() => {
 })
 const isDirty = computed(() => editorVisible.value && JSON.stringify(draft) !== initialDraftJson.value)
 const sourceLabel = computed(() => {
-  const source = sourceState.value.source === 'gitee' ? 'Gitee' : sourceState.value.source === 'local-cache' ? '本地缓存' : 'JSON 种子'
+  const source = sourceState.value.source === 'rest' ? '云端接口' : sourceState.value.source === 'gitee' ? 'Gitee' : sourceState.value.source === 'local-cache' ? '本地缓存' : 'JSON 种子'
   const status = sourceState.value.status === 'syncing' ? '同步中' : sourceState.value.status === 'conflict' ? '冲突' : sourceState.value.status === 'error' ? '失败' : sourceState.value.source === 'local-cache' ? '待同步' : '已就绪'
   return `${source} · ${status}`
 })
@@ -184,7 +184,7 @@ async function submit() {
   }
   const success = await saveTestCase(existing ? '编辑' : '新增', target)
   if (!success && testCases.value.some((item) => item.id === target.id)) editingCaseId.value = target.id
-  notice.value = success ? (sourceState.value.source === 'local-cache' ? '已保存到本地缓存，尚未同步 Gitee' : '测试用例已保存') : (sourceState.value.message ?? '保存失败')
+  notice.value = success ? (sourceState.value.source === 'local-cache' ? '已保存到本地缓存，尚未同步远端' : '测试用例已保存') : (sourceState.value.message ?? '保存失败')
   if (success) closeEditor(false)
 }
 

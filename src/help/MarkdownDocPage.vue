@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { Check, CircleAlert, Clipboard, X } from '@lucide/vue'
 import { onBeforeUnmount, ref } from 'vue'
-import themeGuideMarkdown from '../../DESIGN-TOKENS.md?raw'
+import { copyTextToClipboard } from '../utils/dom.mjs'
+
+const props = defineProps<{
+  title: string
+  subtitle: string
+  documentLabel: string
+  markdown: string
+}>()
 
 defineEmits<{ close: [] }>()
 
@@ -9,31 +16,9 @@ const copyStatus = ref<'idle' | 'copied' | 'error'>('idle')
 const currentCoreVersion = __CORE_PACKAGE_VERSION__
 let copyNoticeTimer: ReturnType<typeof window.setTimeout> | undefined
 
-function fallbackCopy() {
-  const textarea = document.createElement('textarea')
-  textarea.value = themeGuideMarkdown
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  const copied = document.execCommand('copy')
-  textarea.remove()
-  if (!copied) throw new Error('浏览器拒绝复制')
-}
-
-async function copyGuide() {
-  try {
-    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(themeGuideMarkdown)
-    else fallbackCopy()
-    copyStatus.value = 'copied'
-  } catch {
-    try {
-      fallbackCopy()
-      copyStatus.value = 'copied'
-    } catch {
-      copyStatus.value = 'error'
-    }
-  }
+async function copyDocument() {
+  const copied = await copyTextToClipboard(props.markdown)
+  copyStatus.value = copied ? 'copied' : 'error'
   if (copyNoticeTimer) window.clearTimeout(copyNoticeTimer)
   copyNoticeTimer = window.setTimeout(() => {
     copyStatus.value = 'idle'
@@ -51,11 +36,11 @@ onBeforeUnmount(() => {
     <header class="prototype-help-header">
       <div class="min-w-0">
         <p class="prototype-help-eyebrow">PROTOTYPE CORE · v{{ currentCoreVersion }}</p>
-        <h1>主题实现准则</h1>
-        <p>面向人和 AI 的设计系统 token、使用规则与兼容映射。</p>
+        <h1>{{ title }}</h1>
+        <p>{{ subtitle }}</p>
       </div>
       <div class="prototype-help-actions">
-        <button type="button" @click="copyGuide">
+        <button type="button" @click="copyDocument">
           <Check v-if="copyStatus === 'copied'" class="h-4 w-4" />
           <CircleAlert v-else-if="copyStatus === 'error'" class="h-4 w-4" />
           <Clipboard v-else class="h-4 w-4" />
@@ -67,8 +52,8 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="prototype-help-document" aria-label="Prototype Core 主题实现准则 Markdown 原文">
-      <pre>{{ themeGuideMarkdown }}</pre>
+    <div class="prototype-help-document" :aria-label="documentLabel">
+      <pre>{{ markdown }}</pre>
     </div>
   </section>
 </template>

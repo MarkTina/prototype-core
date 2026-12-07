@@ -58,6 +58,7 @@ export interface PrototypeRuntimeConfig {
   }
   collaboration?: {
     provider?: string
+    apiBaseUrl?: string
     owner?: string
     repo?: string
     remoteBranch?: string

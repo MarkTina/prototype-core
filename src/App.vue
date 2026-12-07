@@ -7,14 +7,24 @@ import PrototypeStateSwitcher from './components/phone/PrototypeStateSwitcher.vu
 import FlowEditor from './components/flow-editor/FlowEditor.vue'
 import BugReportPage from './tools/bugs/BugReportPage.vue'
 import TestCaseWorkbench from './tools/test-cases/TestCaseWorkbench.vue'
-import PrototypeCoreHelpPage from './help/PrototypeCoreHelpPage.vue'
-import PrototypeCoreThemeGuidePage from './help/PrototypeCoreThemeGuidePage.vue'
+import MarkdownDocPage from './help/MarkdownDocPage.vue'
+import EnvironmentCheckModal from './components/EnvironmentCheckModal.vue'
+import PrototypeHealthModal from './components/PrototypeHealthModal.vue'
+import UpdateHistoryModal from './components/UpdateHistoryModal.vue'
+import MobilePagePickerModal from './components/MobilePagePickerModal.vue'
+import PageDescriptionEditModal from './components/PageDescriptionEditModal.vue'
+import AnnotationEditModal from './components/AnnotationEditModal.vue'
+import guideMarkdown from '../AI-PROTOTYPE-GUIDE.md?raw'
+import themeGuideMarkdown from '../DESIGN-TOKENS.md?raw'
 import { usePrototypeContext, useFlowEditorContext } from './prototype/usePrototype'
+import { usePanZoom } from './prototype/usePanZoom'
 import { useProductBugs } from './tools/bugs/useProductBugs'
 import { useTestCases } from './tools/test-cases/useTestCases'
 import type { DataSource, DisplayScreen, PrototypeAnnotation } from './types/prototype'
-import { getPrototypeProduct, getPrototypeRuntime, type PrototypeUpdateHistoryItem } from './core/productAdapter'
-import { createVersionManifestUrl, normalizeVersionManifest, shouldNotifyVersion, type PrototypeVersionManifest } from './core/versionUpdate'
+import { getPrototypeProduct, getPrototypeRuntime } from './core/productAdapter'
+import { useVersionUpdateCheck } from './core/useVersionUpdateCheck'
+import { copyTextToClipboard, readJsonStorage, writeJsonStorage } from './utils/dom.mjs'
+import { createPageDescriptionEditorValue, PAGE_DESC_FIELDS } from './prototype/pageDescriptionSchema'
 import { annotationPositionFromClientPoint, clampAnnotationPosition } from './prototype/annotationPosition'
 
 const {
@@ -42,6 +52,8 @@ const {
   annotationPollingNotice,
   collaborationInitialized,
   collaborationContext,
+  remoteSource,
+  remoteSourceLabel,
   collaborationSources,
   collaborationSourceLabel,
   collaborationSourceTone,
@@ -156,11 +168,12 @@ const tabBarItems = computed(() =>
     .map((page) => ({ id: page.id, label: page.title, icon: page.icon })),
 )
 
-const collaborationSourceNames = {
+const collaborationSourceNames: Record<DataSource, string> = {
   gitee: 'Gitee',
+  rest: '云端接口',
   'local-cache': '缓存',
   'local-seed': '种子',
-} as const
+}
 const collaborationBranchLabel = computed(() => collaborationContext.codeBranch || '未知分支')
 const collaborationTimeLabel = computed(() => {
   if (!collaborationLastSyncedAt.value) return ''
@@ -179,8 +192,8 @@ const collaborationKindSummary = computed(() => {
     `流程 ${collaborationSourceNames[collaborationSources.value.flows.source]}`,
   ].join(' · ')
 })
-const collaborationAllRemote = computed(() => Object.values(collaborationSources.value).every((state) => state.source === 'gitee'))
-const collaborationCardTitle = computed(() => collaborationBootstrapStatus.value === 'running' ? '正在初始化 Gitee' : collaborationSourceLabel.value)
+const collaborationAllRemote = computed(() => Object.values(collaborationSources.value).every((state) => state.source === remoteSource))
+const collaborationCardTitle = computed(() => collaborationBootstrapStatus.value === 'running' ? `正在初始化${remoteSourceLabel}` : collaborationSourceLabel.value)
 
 watch(testCaseSourceState, (state) => {
   collaborationSources.value = { ...collaborationSources.value, testCases: { ...state } }
@@ -197,7 +210,21 @@ const isAuthenticated = ref(false)
 const prototypeInitialized = ref(false)
 const showPrototypeHealthPanel = ref(false)
 const showEnvironmentCheckPanel = ref(false)
-const prototypeHealthTab = ref<'overview' | 'matrix'>('overview')
+const activeAnnotationModal = computed(() =>
+  annotationDraft.value
+    ? { mode: 'create' as const, title: coreText('annotationFormTitle'), model: annotationDraft.value, readonly: false }
+    : activeAnnotation.value
+      ? { mode: annotationDialogMode.value, title: annotationDialogMode.value === 'edit' ? coreText('annotationEditTitle') : coreText('annotationDetailTitle'), model: annotationEditor.value, readonly: annotationDialogMode.value === 'view' }
+      : null,
+)
+function closeActiveAnnotationModal() {
+  if (annotationDraft.value) cancelAnnotationDraft()
+  else closeAnnotationDialog()
+}
+function submitActiveAnnotationModal() {
+  if (annotationDraft.value) void saveAnnotationDraft()
+  else void saveAnnotationEdit()
+}
 const pageDescriptionReaderOpen = ref(false)
 const pageDescriptionWide = ref(false)
 const pageDescriptionFilter = ref(false)
@@ -208,86 +235,7 @@ const pageDescriptionCopyNotice = ref('')
 const selectedPageDescriptionSectionIds = ref<string[]>([...defaultPageDescriptionSectionIds])
 const pageDescriptionEditing = ref(false)
 const pageDescriptionActionNotice = ref('')
-const presetHighlightColors = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6']
-const presetAnnotationColors = presetHighlightColors
-const customHighlightColorInput = ref('')
-const customHighlightColorNotice = ref('')
-const customHighlightColorStorageKey = `prototype-highlight-colors:${collaborationContext.projectId}`
-const customHighlightColors = ref<string[]>(loadCustomHighlightColors())
-const customAnnotationColorInput = ref('')
-const customAnnotationColorNotice = ref('')
-const customAnnotationColorStorageKey = `prototype-annotation-colors:${collaborationContext.projectId}`
-const customAnnotationColors = ref<string[]>(loadCustomAnnotationColors())
-
-function loadCustomHighlightColors(): string[] {
-  try {
-    const stored = window.localStorage.getItem(customHighlightColorStorageKey)
-    if (!stored) return []
-    const parsed = JSON.parse(stored)
-    return Array.isArray(parsed) ? parsed.filter((color): color is string => /^#[0-9a-f]{6}$/i.test(color)) : []
-  } catch {
-    return []
-  }
-}
-
-function loadCustomAnnotationColors(): string[] {
-  try {
-    const stored = window.localStorage.getItem(customAnnotationColorStorageKey)
-    if (!stored) return []
-    const parsed = JSON.parse(stored)
-    return Array.isArray(parsed) ? parsed.filter((color): color is string => /^#[0-9a-f]{6}$/i.test(color)) : []
-  } catch {
-    return []
-  }
-}
-
-function selectHighlightColor(color: string) {
-  pageDescriptionEditor.value.highlightColor = color
-}
-
-function selectAnnotationColor(color: string, target: 'draft' | 'editor') {
-  if (target === 'draft' && annotationDraft.value) annotationDraft.value.color = color
-  if (target === 'editor') annotationEditor.value.color = color
-}
-
-function addCustomHighlightColor() {
-  const color = customHighlightColorInput.value.trim().toLowerCase()
-  if (!/^#[0-9a-f]{6}$/.test(color)) {
-    customHighlightColorNotice.value = '请输入 #RRGGBB 格式的颜色值'
-    return
-  }
-  customHighlightColors.value = [color, ...customHighlightColors.value.filter((item) => item !== color)]
-  try {
-    window.localStorage.setItem(customHighlightColorStorageKey, JSON.stringify(customHighlightColors.value))
-  } catch {
-    customHighlightColorNotice.value = '颜色已添加，但本地缓存失败'
-    return
-  }
-  pageDescriptionEditor.value.highlightColor = color
-  customHighlightColorInput.value = ''
-  customHighlightColorNotice.value = '已添加并保存到本地'
-}
-
-function addCustomAnnotationColor(target: 'draft' | 'editor') {
-  const color = customAnnotationColorInput.value.trim().toLowerCase()
-  if (!/^#[0-9a-f]{6}$/.test(color)) {
-    customAnnotationColorNotice.value = '请输入 #RRGGBB 格式的颜色值'
-    return
-  }
-  customAnnotationColors.value = [color, ...customAnnotationColors.value.filter((item) => item !== color)]
-  try {
-    window.localStorage.setItem(customAnnotationColorStorageKey, JSON.stringify(customAnnotationColors.value))
-  } catch {
-    customAnnotationColorNotice.value = '颜色已添加，但本地缓存失败'
-    return
-  }
-  selectAnnotationColor(color, target)
-  customAnnotationColorInput.value = ''
-  customAnnotationColorNotice.value = '已添加并保存到本地'
-}
 const mobilePagePickerVisible = ref(false)
-const mobilePagePickerQuery = ref('')
-const mobilePagePickerExpandedIds = ref<Set<string>>(new Set())
 const mobileGestureStartY = ref<number | null>(null)
 const mobileGestureTriggered = ref(false)
 const annotationHoldId = ref('')
@@ -308,74 +256,13 @@ let annotationPress:
   | null = null
 let suppressedAnnotationClickId = ''
 const runtimeConfig = getPrototypeRuntime()
-const hasRuntimeValue = (value: unknown) => typeof value === 'string' ? Boolean(value.trim()) : value === true
-
-type EnvironmentCheckItem = { name: string; configured: boolean }
-type EnvironmentCheckGroup = { id: string; title: string; items: EnvironmentCheckItem[] }
-
-const environmentCheckGroups = computed<EnvironmentCheckGroup[]>(() => {
-  const collaboration = runtimeConfig.collaboration ?? {}
-  const oss = runtimeConfig.oss ?? {}
-  const auth = runtimeConfig.auth ?? {}
-  const deployment = runtimeConfig.environment?.deployment ?? {}
-
-  return [
-    {
-      id: 'gitee',
-      title: 'Gitee 协作',
-      items: [
-        { name: 'VITE_COLLABORATION_PROVIDER', configured: hasRuntimeValue(collaboration.provider) },
-        { name: 'VITE_COLLABORATION_OWNER', configured: hasRuntimeValue(collaboration.owner) },
-        { name: 'VITE_COLLABORATION_REPO', configured: hasRuntimeValue(collaboration.repo) },
-        { name: 'VITE_COLLABORATION_REMOTE_BRANCH', configured: hasRuntimeValue(collaboration.remoteBranch) },
-        { name: 'VITE_COLLABORATION_PROJECT_ID', configured: hasRuntimeValue(collaboration.projectId) },
-        { name: 'VITE_COLLABORATION_CODE_BRANCH', configured: hasRuntimeValue(collaboration.codeBranch) },
-        { name: 'VITE_COLLABORATION_TOKEN', configured: hasRuntimeValue(collaboration.token) },
-      ],
-    },
-    {
-      id: 'oss',
-      title: '对象存储 OSS',
-      items: [
-        { name: 'VITE_OSS_BUCKET_IDENTIFIER', configured: hasRuntimeValue(oss.bucket) },
-        { name: 'VITE_OSS_BASE_URL', configured: hasRuntimeValue(oss.baseUrl) },
-        { name: 'VITE_OSS_ACCESS_KEY_ID', configured: hasRuntimeValue(oss.accessKeyId) },
-        { name: 'VITE_OSS_ACCESS_KEY_SECRET', configured: hasRuntimeValue(oss.accessKeySecret) },
-      ],
-    },
-    {
-      id: 'deployment',
-      title: '部署配置',
-      items: [
-        { name: 'DEPLOY_HOST', configured: deployment.host === true },
-        { name: 'DEPLOY_PORT', configured: deployment.port === true },
-        { name: 'DEPLOY_USERNAME', configured: deployment.username === true },
-        { name: 'DEPLOY_PASSWORD', configured: deployment.password === true },
-        { name: 'DEPLOY_PATH', configured: deployment.path === true },
-        { name: 'DEPLOY_BACKUP_PATH', configured: deployment.backupPath === true },
-      ],
-    },
-    {
-      id: 'auth',
-      title: '原型访问',
-      items: [
-        { name: 'VITE_PROTOTYPE_AUTH_USERNAME', configured: hasRuntimeValue(auth.username) },
-        { name: 'VITE_PROTOTYPE_AUTH_PASSWORD', configured: hasRuntimeValue(auth.password) },
-      ],
-    },
-    {
-      id: 'tools',
-      title: '工具安全',
-      items: [
-        { name: 'VITE_BUG_DELETE_CODE', configured: hasRuntimeValue(runtimeConfig.tools?.bugDeleteCode) },
-      ],
-    },
-  ]
-})
-
-const environmentCheckTotal = computed(() => environmentCheckGroups.value.reduce((total, group) => total + group.items.length, 0))
-const environmentConfiguredCount = computed(() => environmentCheckGroups.value.reduce((total, group) => total + group.items.filter((item) => item.configured).length, 0))
-const environmentMissingCount = computed(() => environmentCheckTotal.value - environmentConfiguredCount.value)
+const activeThemeRecord = computed(() => themeOptions.value.find((theme) => theme.id === selectedThemeId.value))
+const themeEditorSections = computed(() => [
+  { title: '设计系统颜色', kind: 'color' as const, fields: themeDesignColorFields.map((f) => ({ ...f, value: activeDesignColors.value[f.key], update: (v: string) => updateCustomThemeDesignColor(f.key, v) })) },
+  { title: '字体', kind: 'text' as const, fields: themeTypographyFields.map((f) => ({ ...f, value: activeThemeRecord.value?.typography[f.key] ?? '', update: (v: string) => updateCustomThemeTypography(f.key, v) })) },
+  { title: '形状', kind: 'text' as const, fields: themeRadiusFields.map((f) => ({ ...f, value: activeThemeRecord.value?.radius[f.key] ?? '', update: (v: string) => updateCustomThemeRadius(f.key, v) })) },
+  { title: '内核兼容颜色', kind: 'color' as const, fields: themeColorFields.map((f) => ({ ...f, value: activeThemeColors.value[f.key], update: (v: string) => updateCustomThemeColor(f.key, v) })) },
+])
 const currentCoreVersion = __CORE_PACKAGE_VERSION__
 const latestCoreVersion = ref('')
 const latestCoreVersionStatus = ref<'idle' | 'loading' | 'success' | 'error'>('idle')
@@ -413,16 +300,13 @@ async function checkLatestCoreVersion() {
   }
 }
 
-function configuredAuthUsername() {
-  return runtimeConfig.auth?.username?.trim() ?? ''
-}
-
-function configuredAuthPassword() {
-  return runtimeConfig.auth?.password?.trim() ?? ''
-}
-
-function hasConfiguredCredentials() {
-  return runtimeConfig.auth?.enabled === true && Boolean(configuredAuthUsername() && configuredAuthPassword())
+const authCredentials = () => ({
+  username: runtimeConfig.auth?.username?.trim() ?? '',
+  password: runtimeConfig.auth?.password?.trim() ?? '',
+})
+const hasConfiguredCredentials = () => {
+  const { username, password } = authCredentials()
+  return runtimeConfig.auth?.enabled === true && Boolean(username && password)
 }
 
 function startAuthenticatedApp() {
@@ -438,22 +322,16 @@ function startAuthenticatedApp() {
 
 function handleAuthSubmit() {
   authError.value = ''
-
+  const { username, password } = authCredentials()
   if (!hasConfiguredCredentials()) {
     console.error('🔐 [前端认证] 已启用认证但未提供用户名或密码，无法完成认证')
     authError.value = '账号或密码错误'
     return
   }
-
-  const matched =
-    authUsername.value.trim() === configuredAuthUsername() &&
-    authPassword.value.trim() === configuredAuthPassword()
-
-  if (!matched) {
+  if (authUsername.value.trim() !== username || authPassword.value.trim() !== password) {
     authError.value = '账号或密码错误'
     return
   }
-
   window.localStorage.setItem(AUTH_STORAGE_KEY, 'true')
   isAuthenticated.value = true
   authUsername.value = ''
@@ -465,8 +343,6 @@ const product = getPrototypeProduct()
 const updateHistoryConfigured = product.updateHistory !== undefined
 const updateHistory = product.updateHistory ?? []
 const showUpdateHistory = ref(false)
-const expandedHistoryHash = ref(updateHistory[0]?.hash ?? '')
-const latestUpdateTime = computed(() => updateHistory[0]?.date ?? '暂无记录')
 const appRoute = ref<'prototype' | 'bugs' | 'testCases' | 'help' | 'themeGuide'>('prototype')
 const interactiveSideNavRef = ref<HTMLElement | null>(null)
 const interactiveSideNavCanScrollUp = ref(false)
@@ -534,10 +410,17 @@ const themeRailRef = ref<HTMLElement | null>(null)
 const themePopoverRoom = ref<number>()
 const interactiveStageTop = ref(108)
 const fitInteractivePhone = ref(true)
-const overviewPanX = ref(0)
-const overviewPanY = ref(24)
-const isOverviewPanning = ref(false)
-let overviewPanStart = { x: 0, y: 0, panX: 0, panY: 0 }
+const overviewPan = usePanZoom({
+  zoom: overviewZoom,
+  initialZoom: 1,
+  initialX: 0,
+  initialY: 24,
+  minZoom: 0.25,
+  maxZoom: 1.2,
+  step: 0.04,
+  button: 0,
+  ignoreSelector: 'button, input, select, textarea, a, .phone-shell, .desktop-shell',
+})
 const effectiveMode = computed(() => (isMobilePureInteractive.value ? 'interactive' : mode.value))
 const pageDescriptionReaderRoom = computed(() =>
   viewportWidth.value - (interactiveFlowNavCollapsed.value ? 0 : 288) - (currentScreenPlatform.value === 'pc' ? 720 : 420),
@@ -553,22 +436,6 @@ const renderedScreens = computed<DisplayScreen[]>(() =>
 const currentPrototypeStateLabel = computed(() =>
   activePrototypeStateId.value ? getPrototypeStateLabel(currentScreen.value, activePrototypeStateId.value) : '',
 )
-const mobilePagePickerItems = computed(() => {
-  const query = mobilePagePickerQuery.value.trim().toLowerCase()
-  return screens
-    .map((screen) => {
-      const states = getPrototypeStateOptions(screen.id)
-      const stateMatches = states.filter((state) => `${state.label} ${state.id}`.toLowerCase().includes(query))
-      const screenMatches = !query || `${screen.code} ${screen.title} ${screen.subtitle} ${screen.id}`.toLowerCase().includes(query)
-      return {
-        screen,
-        states: screenMatches ? states : stateMatches,
-        visible: screenMatches || stateMatches.length > 0,
-        forceExpanded: Boolean(query && stateMatches.length),
-      }
-    })
-    .filter((item) => item.visible)
-})
 const annotationDraftMatchesCurrentState = computed(() =>
   Boolean(
     annotationDraft.value &&
@@ -597,34 +464,7 @@ watch(mode, (nextMode, previousMode) => {
 })
 
 function resetPageDescriptionEditorFromCurrent() {
-  const description = currentPageDescription.value
-  pageDescriptionEditor.value = description
-    ? {
-        highlighted: description.highlighted ?? false,
-        highlightColor: description.highlightColor ?? '#ef4444',
-        purpose: description.purpose,
-        structure: description.structure,
-        features: description.features,
-        flowPosition: description.flowPosition,
-        interactionRules: description.interactionRules,
-        stateCriteria: description.stateCriteria,
-        edgeCases: description.edgeCases,
-        acceptanceCriteria: description.acceptanceCriteria,
-        developmentNotes: description.developmentNotes,
-      }
-    : {
-        highlighted: false,
-        highlightColor: '#ef4444',
-        purpose: '',
-        structure: '',
-        features: '',
-        flowPosition: '',
-        interactionRules: '',
-        stateCriteria: '',
-        edgeCases: '',
-        acceptanceCriteria: '',
-        developmentNotes: '',
-      }
+  pageDescriptionEditor.value = createPageDescriptionEditorValue(currentPageDescription.value)
 }
 
 function startPageDescriptionEdit() {
@@ -649,16 +489,18 @@ function handlePageDescriptionCacheSave() {
 }
 
 async function handlePageDescriptionSourcePush() {
-  if (pageDescriptionSelectedSource.value === 'gitee') return
+  if (pageDescriptionSelectedSource.value === remoteSource) return
   const scopeId = prototypeScopeId(currentScreen.value, activePrototypeStateId.value)
   const branchKey = collaborationContext.branchKey || '未知分支'
-  const path = `projects/${collaborationContext.projectId}/branches/${branchKey}/page-descriptions/${scopeId}.json`
+  const path = collaborationContext.provider === 'rest'
+    ? `${collaborationContext.apiBaseUrl}/projects/${collaborationContext.projectId}/branches/${branchKey}/page-descriptions/${scopeId}`
+    : `projects/${collaborationContext.projectId}/branches/${branchKey}/page-descriptions/${scopeId}.json`
   const sourceLabel = pageDescriptionSelectedSource.value === 'local-cache' ? '本地缓存' : 'JSON'
-  const confirmed = window.confirm(`将${sourceLabel}中的当前页面描述覆盖推送到 Gitee？\n\nScope：${scopeId}\n目标：${path}\n\n推送后还会合并更新 manifest.json。`)
+  const confirmed = window.confirm(`将${sourceLabel}中的当前页面描述覆盖推送到${remoteSourceLabel}？\n\nScope：${scopeId}\n目标：${path}`)
   if (!confirmed) return
   pageDescriptionActionNotice.value = '正在推送并回读验证...'
   const saved = await pushPageDescriptionSourceToGitee(pageDescriptionSelectedSource.value)
-  pageDescriptionActionNotice.value = saved ? '已推送 Gitee，并完成 Scope 与 manifest 回读。' : collaborationSources.value.pageDescriptions.message || '推送失败。'
+  pageDescriptionActionNotice.value = saved ? `已推送${remoteSourceLabel}，并完成回读验证。` : collaborationSources.value.pageDescriptions.message || '推送失败。'
 }
 
 function handleFlowSave(flows: Parameters<typeof saveFlowsToSession>[0], done: (success: boolean) => void) {
@@ -837,7 +679,7 @@ const currentPageDescriptionUpdatedLabel = computed(() => {
 })
 const currentPageDescriptionScopeId = computed(() => prototypeScopeId(currentScreen.value, activePrototypeStateId.value))
 const pageDescriptionSourceOptions: Array<{ source: DataSource; label: string; icon: typeof Cloud }> = [
-  { source: 'gitee', label: 'Gitee', icon: Cloud },
+  { source: remoteSource, label: remoteSourceLabel, icon: Cloud },
   { source: 'local-cache', label: '本地缓存', icon: Database },
   { source: 'local-seed', label: 'JSON', icon: FileJson },
 ]
@@ -846,31 +688,16 @@ const selectedPageDescriptionSourceAvailable = computed(() => Boolean(
 ))
 const selectedPageDescriptionSourceStatus = computed(() => {
   if (selectedPageDescriptionSourceAvailable.value) return '当前 Scope 已加载'
-  if (pageDescriptionSelectedSource.value === 'gitee' && !annotationRemoteReady.value) return collaborationContext.unavailableReason || 'Gitee 未启用'
+  if (pageDescriptionSelectedSource.value === remoteSource && !annotationRemoteReady.value) return collaborationContext.unavailableReason || `${remoteSourceLabel} 未启用`
   return '当前 Scope 无数据'
 })
-const pageDescriptionSummary = computed(() => ({
-  purpose: currentPageDescription.value?.purpose.trim() || '当前页面暂无页面目的描述。',
-  structure: currentPageDescription.value?.structure.trim() || '当前页面暂无页面结构描述。',
-  features: currentPageDescription.value?.features.trim() || '当前页面暂无核心功能描述。',
-  flowPosition: currentPageDescription.value?.flowPosition.trim() || '当前页面暂无流程位置描述。',
-  interactionRules: currentPageDescription.value?.interactionRules.trim() || '当前页面暂无交互规则。',
-  stateCriteria: currentPageDescription.value?.stateCriteria.trim() || '当前页面暂无状态判断依据。',
-  edgeCases: currentPageDescription.value?.edgeCases.trim() || '当前页面暂无异常与边界。',
-  acceptanceCriteria: currentPageDescription.value?.acceptanceCriteria.trim() || '当前页面暂无开发验收。',
-  developmentNotes: currentPageDescription.value?.developmentNotes.trim() || '当前页面暂无补充说明。',
-}))
-const pageDescriptionSummarySections = computed(() => [
-  { id: 'purpose', label: '页面目的', value: pageDescriptionSummary.value.purpose },
-  { id: 'structure', label: '页面结构', value: pageDescriptionSummary.value.structure },
-  { id: 'features', label: '核心功能', value: pageDescriptionSummary.value.features },
-  { id: 'flowPosition', label: '流程位置', value: pageDescriptionSummary.value.flowPosition },
-  { id: 'interactionRules', label: '交互规则', value: pageDescriptionSummary.value.interactionRules },
-  { id: 'stateCriteria', label: '状态判断依据', value: pageDescriptionSummary.value.stateCriteria },
-  { id: 'edgeCases', label: '异常与边界', value: pageDescriptionSummary.value.edgeCases },
-  { id: 'acceptanceCriteria', label: '开发验收', value: pageDescriptionSummary.value.acceptanceCriteria },
-  { id: 'developmentNotes', label: '补充说明', value: pageDescriptionSummary.value.developmentNotes },
-])
+const pageDescriptionSummarySections = computed(() =>
+  PAGE_DESC_FIELDS.map((field) => ({
+    id: field.key,
+    label: field.label,
+    value: currentPageDescription.value?.[field.key]?.trim() || field.emptyText,
+  })),
+)
 const selectedPageDescriptionSections = computed(() =>
   pageDescriptionSummarySections.value.filter((section) => selectedPageDescriptionSectionIds.value.includes(section.id)),
 )
@@ -882,7 +709,7 @@ const pageDescriptionReaderStatus = computed(() => {
   const sync = collaborationSources.value.pageDescriptions
   const status = sync.status === 'error' || sync.status === 'conflict' ? sync.message || '远端同步失败'
     : sync.status === 'syncing' ? '正在刷新远端'
-      : pageDescriptionSelectedSource.value === 'gitee' && sync.source === 'gitee' && sync.status === 'success' && selectedPageDescriptionSourceAvailable.value
+      : pageDescriptionSelectedSource.value === remoteSource && sync.source === remoteSource && sync.status === 'success' && selectedPageDescriptionSourceAvailable.value
         ? '已同步' : selectedPageDescriptionSourceStatus.value
   return `${source} · ${status}`
 })
@@ -892,124 +719,6 @@ const pageDescriptionSummaryText = computed(() =>
 function prototypeScopeId(screenId: DisplayScreen['id'], stateId?: DisplayScreen['stateId']) {
   return stateId ? `${screenId}__${stateId}` : screenId
 }
-
-const flowNodes = computed(() =>
-  mainFlows.value.flatMap((flow) =>
-    flow.rows.flatMap((row, rowIndex) =>
-      row
-        .filter((node) => node.screenId)
-        .map((node, nodeIndex) => ({
-          flowId: flow.id,
-          flowTitle: flow.title,
-          rowIndex,
-          nodeIndex,
-          screenId: node.screenId,
-          stateId: node.stateId,
-        })),
-    ),
-  ),
-)
-const pageDescriptionScopeIds = computed(() => {
-  const ids = new Set(pageDescriptions.value.map((item) => prototypeScopeId(item.screenId, item.stateId)))
-
-  if (annotationRemoteReady.value && pageDescriptionManifest.value?.scopes) {
-    Object.entries(pageDescriptionManifest.value.scopes).forEach(([scopeId, meta]) => {
-      if ((meta?.count ?? 0) > 0) ids.add(scopeId)
-    })
-  }
-
-  return ids
-})
-const pageDescriptionHealthSource = computed(() => {
-  if (!annotationRemoteReady.value) return '本地兜底数据'
-  if (pageDescriptionManifest.value?.scopes) return '云端 manifest'
-  return '云端 manifest 未加载'
-})
-const prototypeMatrixRows = computed(() =>
-  screens.map((screen) => {
-    const stateOptions = getPrototypeStateOptions(screen.id)
-    const scopes = stateOptions.length
-      ? stateOptions.map((state) => ({
-          id: prototypeScopeId(screen.id, state.id),
-          stateId: state.id,
-          label: state.label,
-        }))
-      : [{ id: prototypeScopeId(screen.id), stateId: undefined, label: '默认' }]
-    const describedCount = scopes.filter((scope) => pageDescriptionScopeIds.value.has(scope.id)).length
-    const flowCount = flowNodes.value.filter((node) => node.screenId === screen.id).length
-
-    return {
-      ...screen,
-      stateCount: scopes.length,
-      scopes,
-      flowCount,
-      inFlow: flowCount > 0,
-      describedCount,
-      descriptionRatio: `${describedCount}/${scopes.length}`,
-      annotationCount: annotationCountByScreen(screen.id),
-      missingDescriptions: scopes.filter((scope) => !pageDescriptionScopeIds.value.has(scope.id)).map((scope) => scope.label),
-    }
-  }),
-)
-const invalidFlowNodes = computed(() =>
-  flowNodes.value.filter((node) => {
-    const screen = screens.find((item) => item.id === node.screenId)
-    if (!screen) return true
-    return Boolean(node.stateId && !getPrototypeStateOptions(screen.id).some((state) => state.id === node.stateId))
-  }),
-)
-const missingPageDescriptionRows = computed(() => prototypeMatrixRows.value.filter((row) => row.describedCount < row.stateCount))
-const screensMissingFromFlow = computed(() => prototypeMatrixRows.value.filter((row) => !row.inFlow))
-const prototypeHealthStats = computed(() => {
-  const totalStates = prototypeMatrixRows.value.reduce((sum, row) => sum + row.stateCount, 0)
-  const describedScopes = prototypeMatrixRows.value.reduce((sum, row) => sum + row.describedCount, 0)
-  const annotationTotal = prototypeMatrixRows.value.reduce((sum, row) => sum + row.annotationCount, 0)
-
-  return [
-    { label: '页面', value: screens.length, detail: '已注册屏幕' },
-    { label: '状态', value: totalStates, detail: '页面/状态 scope' },
-    { label: '流程', value: mainFlows.value.length, detail: `${flowNodes.value.length} 个节点` },
-    { label: '页面描述', value: `${describedScopes}/${totalStates}`, detail: pageDescriptionHealthSource.value },
-    { label: '注释', value: annotationTotal, detail: annotationRemoteReady.value ? '当前已加载云端数据' : '当前本地数据' },
-  ]
-})
-const prototypeHealthIssues = computed(() => {
-  const issues: Array<{ tone: 'danger' | 'warning' | 'success'; title: string; detail: string }> = []
-
-  if (invalidFlowNodes.value.length) {
-    issues.push({
-      tone: 'danger',
-      title: '存在无效流程节点',
-      detail: invalidFlowNodes.value.map((node) => `${node.flowTitle} / ${node.screenId}${node.stateId ? ` / ${node.stateId}` : ''}`).join('；'),
-    })
-  }
-
-  if (missingPageDescriptionRows.value.length) {
-    issues.push({
-      tone: 'warning',
-      title: '存在缺失页面描述的状态',
-      detail: missingPageDescriptionRows.value.map((row) => `${row.code} ${row.title}：${row.descriptionRatio}`).join('；'),
-    })
-  }
-
-  if (screensMissingFromFlow.value.length) {
-    issues.push({
-      tone: 'warning',
-      title: '存在未进入流程图的页面',
-      detail: screensMissingFromFlow.value.map((row) => `${row.code} ${row.title}`).join('；'),
-    })
-  }
-
-  issues.push({
-    tone: 'success',
-    title: annotationRemoteReady.value ? '健康面板使用云端 manifest 统计页面描述' : '健康面板当前使用本地兜底结果',
-    detail: annotationRemoteReady.value
-      ? '页面描述覆盖率来自 page-descriptions/manifest.json；注释数量来自注释 manifest；全量云端文件校验请运行 pnpm validate:remote。'
-      : '当前未启用云端协作配置；pnpm validate 只检查本地兜底资料，pnpm validate:remote 才会主动读取 Gitee。',
-  })
-
-  return issues
-})
 let mobilePureMediaQuery: MediaQueryList | undefined
 let overviewResizeObserver: ResizeObserver | undefined
 const overviewPhoneWidth = 393
@@ -1028,12 +737,9 @@ function formatAnnotationTime(value?: string) {
 
 async function copyPageDescriptionSummary() {
   if (!pageDescriptionSummaryText.value) return
-  try {
-    await navigator.clipboard?.writeText(pageDescriptionSummaryText.value)
-    pageDescriptionCopyNotice.value = '已复制页面描述'
-  } catch {
-    pageDescriptionCopyNotice.value = '复制失败，请手动复制'
-  }
+  pageDescriptionCopyNotice.value = (await copyTextToClipboard(pageDescriptionSummaryText.value))
+    ? '已复制页面描述'
+    : '复制失败，请手动复制'
 }
 
 function closePageDescriptionReader(restoreFocus = true) {
@@ -1080,41 +786,30 @@ watch(currentPageDescriptionScopeId, () => {
   pageDescriptionCopyNotice.value = ''
 })
 
+function saveSelectedPageDescriptionSections(ids: string[]) {
+  pageDescriptionCopyNotice.value = ''
+  selectedPageDescriptionSectionIds.value = ids
+  writeJsonStorage(PAGE_DESCRIPTION_SECTION_STORAGE_KEY, ids)
+}
+
 function loadPageDescriptionSectionSelection() {
-  try {
-    const stored = window.localStorage.getItem(PAGE_DESCRIPTION_SECTION_STORAGE_KEY)
-    if (!stored) return
-    const parsed = JSON.parse(stored)
-    if (!Array.isArray(parsed)) return
-    const availableIds = new Set(pageDescriptionSummarySections.value.map((section) => section.id))
-    selectedPageDescriptionSectionIds.value = parsed.filter((id): id is string => typeof id === 'string' && availableIds.has(id))
-  } catch {
-    window.localStorage.removeItem(PAGE_DESCRIPTION_SECTION_STORAGE_KEY)
-  }
+  const parsed = readJsonStorage<unknown>(PAGE_DESCRIPTION_SECTION_STORAGE_KEY, null)
+  if (!Array.isArray(parsed)) return
+  const availableIds = new Set<string>(pageDescriptionSummarySections.value.map((section) => section.id))
+  selectedPageDescriptionSectionIds.value = parsed.filter((id): id is string => typeof id === 'string' && availableIds.has(id))
 }
 
 function togglePageDescriptionSection(sectionId: string) {
-  pageDescriptionCopyNotice.value = ''
   const next = selectedPageDescriptionSectionIds.value.includes(sectionId)
     ? selectedPageDescriptionSectionIds.value.filter((id) => id !== sectionId)
     : [...selectedPageDescriptionSectionIds.value, sectionId]
-  selectedPageDescriptionSectionIds.value = pageDescriptionSummarySections.value
-    .map((section) => section.id)
-    .filter((id) => next.includes(id))
-  window.localStorage.setItem(PAGE_DESCRIPTION_SECTION_STORAGE_KEY, JSON.stringify(selectedPageDescriptionSectionIds.value))
+  saveSelectedPageDescriptionSections(pageDescriptionSummarySections.value.map((s) => s.id).filter((id) => next.includes(id)))
 }
 
-function selectAllPageDescriptionSections() {
-  pageDescriptionCopyNotice.value = ''
-  selectedPageDescriptionSectionIds.value = pageDescriptionSummarySections.value.map((section) => section.id)
-  window.localStorage.setItem(PAGE_DESCRIPTION_SECTION_STORAGE_KEY, JSON.stringify(selectedPageDescriptionSectionIds.value))
-}
-
-function invertPageDescriptionSections() {
-  pageDescriptionCopyNotice.value = ''
-  const selectedIds = new Set(selectedPageDescriptionSectionIds.value)
-  selectedPageDescriptionSectionIds.value = pageDescriptionSummarySections.value.map((section) => section.id).filter((id) => !selectedIds.has(id))
-  window.localStorage.setItem(PAGE_DESCRIPTION_SECTION_STORAGE_KEY, JSON.stringify(selectedPageDescriptionSectionIds.value))
+const selectAllPageDescriptionSections = () => saveSelectedPageDescriptionSections(pageDescriptionSummarySections.value.map((s) => s.id))
+const invertPageDescriptionSections = () => {
+  const selected = new Set(selectedPageDescriptionSectionIds.value)
+  saveSelectedPageDescriptionSections(pageDescriptionSummarySections.value.map((s) => s.id).filter((id) => !selected.has(id)))
 }
 
 const overviewItemScale = computed(() => {
@@ -1173,7 +868,7 @@ function screenShellStyle(screen: DisplayScreen) {
 }
 
 const overviewGridStyle = computed(() => ({
-  transform: `translate3d(${overviewPanX.value}px, ${overviewPanY.value}px, 0) scale(${overviewZoom.value})`,
+  transform: `translate3d(${overviewPan.offset.x}px, ${overviewPan.offset.y}px, 0) scale(${overviewZoom.value})`,
   transformOrigin: 'left top',
   '--max-cols': overviewColumns.value,
   '--overview-item-scale': overviewItemScale.value,
@@ -1181,72 +876,17 @@ const overviewGridStyle = computed(() => ({
   '--overview-screen-height': `${overviewScreenHeight.value}px`,
 }))
 
-function clampOverviewZoom(value: number) {
-  return Math.min(1.2, Math.max(0.25, Number(value.toFixed(2))))
-}
-
-function setOverviewZoomAtPoint(nextZoom: number, pointerX: number, pointerY: number) {
-  const clamped = clampOverviewZoom(nextZoom)
-  if (clamped === overviewZoom.value) return
-  const worldX = (pointerX - overviewPanX.value) / overviewZoom.value
-  const worldY = (pointerY - overviewPanY.value) / overviewZoom.value
-  overviewZoom.value = clamped
-  overviewPanX.value = pointerX - worldX * clamped
-  overviewPanY.value = pointerY - worldY * clamped
-}
-
 function stepOverviewCanvasZoom(delta: number) {
   const stage = overviewStageRef.value
-  setOverviewZoomAtPoint(
-    overviewZoom.value + delta,
-    (stage?.clientWidth ?? viewportWidth.value) / 2,
-    (stage?.clientHeight ?? viewportHeight.value) / 2,
-  )
+  overviewPan.zoomAtPoint(overviewZoom.value + delta, (stage?.clientWidth ?? viewportWidth.value) / 2, (stage?.clientHeight ?? viewportHeight.value) / 2)
 }
 
 async function resetOverviewCanvasView() {
   overviewZoom.value = 1
   await nextTick()
   const worldWidth = overviewGridRef.value?.offsetWidth ?? 0
-  overviewPanX.value = Math.max(24, ((overviewStageRef.value?.clientWidth ?? viewportWidth.value) - worldWidth) / 2)
-  overviewPanY.value = 24
-}
-
-function startOverviewPan(event: MouseEvent) {
-  if (event.button !== 0 || (event.target as HTMLElement).closest('button, input, select, textarea, a, .phone-shell, .desktop-shell')) return
-  isOverviewPanning.value = true
-  overviewPanStart = { x: event.clientX, y: event.clientY, panX: overviewPanX.value, panY: overviewPanY.value }
-}
-
-function moveOverviewPan(event: MouseEvent) {
-  if (!isOverviewPanning.value) return
-  overviewPanX.value = overviewPanStart.panX + event.clientX - overviewPanStart.x
-  overviewPanY.value = overviewPanStart.panY + event.clientY - overviewPanStart.y
-}
-
-function stopOverviewPan() {
-  isOverviewPanning.value = false
-}
-
-function zoomOverviewAtPoint(event: WheelEvent) {
-  event.preventDefault()
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  setOverviewZoomAtPoint(
-    overviewZoom.value + (event.deltaY > 0 ? -0.04 : 0.04),
-    event.clientX - rect.left,
-    event.clientY - rect.top,
-  )
-}
-
-function toggleHistoryDetail(hash: string) {
-  expandedHistoryHash.value = expandedHistoryHash.value === hash ? '' : hash
-}
-
-function historyDetailLines(item: PrototypeUpdateHistoryItem) {
-  return item.details
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+  overviewPan.offset.x = Math.max(24, ((overviewStageRef.value?.clientWidth ?? viewportWidth.value) - worldWidth) / 2)
+  overviewPan.offset.y = 24
 }
 
 function updateInteractiveSideNavScroll() {
@@ -1293,18 +933,7 @@ watch(isMobilePureInteractive, (enabled) => {
   hoveredAnnotationId.value = ''
 })
 
-const versionUpdateConfig = runtimeConfig.versionUpdate
-const currentAppVersion = typeof versionUpdateConfig?.currentVersion === 'string' ? versionUpdateConfig.currentVersion.trim() : ''
-const currentAppBuiltAt = typeof versionUpdateConfig?.builtAt === 'string' ? versionUpdateConfig.builtAt.trim() : ''
-const updateCheckInterval = Math.max(10_000, versionUpdateConfig?.intervalMs ?? 60_000)
-const versionUpdateEnabled = Boolean(currentAppVersion)
-const showUpdatePrompt = ref(false)
-const pendingUpdateVersion = ref('')
-const dismissedUpdateVersion = ref('')
-let updateCheckTimer: ReturnType<typeof window.setInterval> | undefined
-let updateCheckPromise: Promise<void> | undefined
-let updateCheckController: AbortController | undefined
-let versionUpdateChannel: BroadcastChannel | undefined
+const { showUpdatePrompt, startUpdateChecks, stopUpdateChecks, reloadForUpdate, dismissUpdatePrompt } = useVersionUpdateCheck(runtimeConfig)
 let collaborationPollingTimer: ReturnType<typeof window.setInterval> | undefined
 
 function stopCollaborationPolling() {
@@ -1408,27 +1037,21 @@ function isStoredPanelState(value: unknown): value is StoredPanelState {
 }
 
 function loadPanelState() {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(PANEL_STATE_STORAGE_KEY) ?? 'null') as unknown
-    if (!isStoredPanelState(stored)) {
-      if (stored !== null) window.localStorage.removeItem(PANEL_STATE_STORAGE_KEY)
-      return
-    }
-    interactiveFlowNavCollapsed.value = stored.navigationCollapsed
-    annotationPanelCollapsed.value = stored.collaborationCollapsed
-    dataSourcePanelCollapsed.value = stored.dataSourceCollapsed
-    shortcutPanelCollapsed.value = stored.shortcutsCollapsed
-  } catch {
-    console.warn('🧰 [面板状态] 本地缓存无效，已恢复默认状态')
-    window.localStorage.removeItem(PANEL_STATE_STORAGE_KEY)
+  const stored = readJsonStorage<unknown>(PANEL_STATE_STORAGE_KEY, null)
+  if (!isStoredPanelState(stored)) {
+    if (stored !== null) window.localStorage.removeItem(PANEL_STATE_STORAGE_KEY)
+    return
   }
+  interactiveFlowNavCollapsed.value = stored.navigationCollapsed
+  annotationPanelCollapsed.value = stored.collaborationCollapsed
+  dataSourcePanelCollapsed.value = stored.dataSourceCollapsed
+  shortcutPanelCollapsed.value = stored.shortcutsCollapsed
 }
 
 watch(
   [interactiveFlowNavCollapsed, annotationPanelCollapsed, dataSourcePanelCollapsed, shortcutPanelCollapsed],
   ([navigationCollapsed, collaborationCollapsed, dataSourceCollapsed, shortcutsCollapsed]) => {
-    const state: StoredPanelState = { navigationCollapsed, collaborationCollapsed, dataSourceCollapsed, shortcutsCollapsed }
-    window.localStorage.setItem(PANEL_STATE_STORAGE_KEY, JSON.stringify(state))
+    writeJsonStorage(PANEL_STATE_STORAGE_KEY, { navigationCollapsed, collaborationCollapsed, dataSourceCollapsed, shortcutsCollapsed })
   },
 )
 
@@ -1446,151 +1069,6 @@ watch(annotationPollingIntervalSeconds, () => {
   if (collaborationInitialized.value) startCollaborationPolling()
 })
 
-function startUpdateChecks() {
-  if (!versionUpdateEnabled || updateCheckTimer) return
-  const channelPath = createVersionManifestUrl(runtimeConfig.baseUrl ?? '/', versionUpdateConfig?.manifestUrl, window.location.origin, 0).pathname
-  if (typeof BroadcastChannel !== 'undefined') {
-    versionUpdateChannel = new BroadcastChannel(`prototype-core-version:${channelPath}`)
-    versionUpdateChannel.addEventListener('message', handleVersionUpdateBroadcast)
-  }
-  document.addEventListener('visibilitychange', handleVersionVisibilityChange)
-  void checkForAppUpdate()
-  updateCheckTimer = window.setInterval(() => void checkForAppUpdate(), updateCheckInterval)
-}
-
-function stopUpdateChecks() {
-  if (updateCheckTimer) window.clearInterval(updateCheckTimer)
-  updateCheckTimer = undefined
-  updateCheckController?.abort()
-  updateCheckController = undefined
-  updateCheckPromise = undefined
-  document.removeEventListener('visibilitychange', handleVersionVisibilityChange)
-  versionUpdateChannel?.removeEventListener('message', handleVersionUpdateBroadcast)
-  versionUpdateChannel?.close()
-  versionUpdateChannel = undefined
-}
-
-function handleVersionVisibilityChange() {
-  if (document.visibilityState === 'visible') void checkForAppUpdate()
-}
-
-function handleVersionUpdateBroadcast(event: MessageEvent<unknown>) {
-  const manifest = normalizeVersionManifest(event.data)
-  if (manifest) handleRemoteVersion(manifest, false)
-}
-
-function handleRemoteVersion(manifest: PrototypeVersionManifest, broadcast: boolean) {
-  if (!shouldNotifyVersion(currentAppVersion, manifest.version, dismissedUpdateVersion.value)) return
-  if (pendingUpdateVersion.value === manifest.version && showUpdatePrompt.value) return
-  pendingUpdateVersion.value = manifest.version
-  showUpdatePrompt.value = true
-  if (broadcast) versionUpdateChannel?.postMessage(manifest)
-  console.info('🔔 [版本检测] 检测到新版本，准备展示刷新提示', { currentVersion: currentAppVersion, remoteVersion: manifest.version, remoteBuiltAt: manifest.builtAt })
-}
-
-function checkForAppUpdate() {
-  if (!versionUpdateEnabled) return Promise.resolve()
-  if (updateCheckPromise) return updateCheckPromise
-  updateCheckPromise = runAppUpdateCheck().finally(() => {
-    updateCheckPromise = undefined
-    updateCheckController = undefined
-  })
-  return updateCheckPromise
-}
-
-async function runAppUpdateCheck() {
-  const requestUrl = createVersionManifestUrl(runtimeConfig.baseUrl ?? '/', versionUpdateConfig?.manifestUrl, window.location.origin, Date.now())
-  const controller = new AbortController()
-  updateCheckController = controller
-  const timeout = window.setTimeout(() => controller.abort(), 10_000)
-
-  console.info('🔎 [版本检测] 开始请求版本清单', {
-    currentVersion: currentAppVersion,
-    currentBuiltAt: currentAppBuiltAt,
-    requestUrl: requestUrl.toString(),
-  })
-
-  try {
-    const response = await fetch(requestUrl, {
-      cache: 'no-store',
-      signal: controller.signal,
-    })
-
-    if (!response.ok) {
-      console.warn('⚠️ [版本检测] 请求失败，服务器未返回可用版本清单', {
-        currentVersion: currentAppVersion,
-        currentBuiltAt: currentAppBuiltAt,
-        status: response.status,
-        statusText: response.statusText,
-      })
-      return
-    }
-
-    const manifest = normalizeVersionManifest(await response.json())
-    const remoteVersion = manifest?.version
-    const remoteBuiltAt = manifest?.builtAt
-
-    console.info('📦 [版本检测] 服务器版本清单', {
-      currentVersion: currentAppVersion,
-      currentBuiltAt: currentAppBuiltAt,
-      remoteVersion,
-      remoteBuiltAt,
-      dismissedVersion: dismissedUpdateVersion.value || null,
-    })
-
-    if (!manifest) {
-      console.warn('⚠️ [版本检测] 服务器版本字段为空，无法判断是否更新', {
-        currentVersion: currentAppVersion,
-        currentBuiltAt: currentAppBuiltAt,
-        remoteBuiltAt,
-      })
-      return
-    }
-
-    const validRemoteVersion = manifest.version
-
-    if (validRemoteVersion === dismissedUpdateVersion.value) {
-      console.info('🙈 [版本检测] 服务器版本已被本次会话忽略，不再提示', {
-        currentVersion: currentAppVersion,
-        remoteVersion,
-        remoteBuiltAt,
-      })
-      return
-    }
-
-    if (!shouldNotifyVersion(currentAppVersion, validRemoteVersion, dismissedUpdateVersion.value)) {
-      console.info('✅ [版本检测] 未发现新版本', {
-        currentVersion: currentAppVersion,
-        currentBuiltAt: currentAppBuiltAt,
-        remoteVersion,
-        remoteBuiltAt,
-        builtAtChanged: remoteBuiltAt ? remoteBuiltAt !== currentAppBuiltAt : false,
-        reason: '当前逻辑只比较 version；builtAt 仅用于诊断。',
-      })
-      return
-    }
-
-    handleRemoteVersion(manifest, true)
-  } catch (error) {
-    console.error('❌ [版本检测] 请求或解析版本清单失败', {
-      currentVersion: currentAppVersion,
-      currentBuiltAt: currentAppBuiltAt,
-      error,
-    })
-  } finally {
-    window.clearTimeout(timeout)
-  }
-}
-
-function reloadForUpdate() {
-  window.location.reload()
-}
-
-function dismissUpdatePrompt() {
-  dismissedUpdateVersion.value = pendingUpdateVersion.value
-  showUpdatePrompt.value = false
-}
-
 function syncAppRoute() {
   if (window.location.hash === '#/bugs') appRoute.value = 'bugs'
   else if (window.location.hash === '#/test-cases') appRoute.value = 'testCases'
@@ -1599,43 +1077,13 @@ function syncAppRoute() {
   else appRoute.value = 'prototype'
 }
 
-function openBugPage() {
-  window.location.hash = '#/bugs'
-}
-
-function closeBugPage() {
-  window.location.hash = '#/prototype'
-}
-
-function openTestCasePage() {
-  mobilePagePickerVisible.value = false
-  window.location.hash = '#/test-cases'
-}
-
-function closeTestCasePage() {
-  window.location.hash = '#/prototype'
-}
-
-function openHelpPage() {
-  window.location.hash = '#/prototype-core-help'
-}
-
-function closeHelpPage() {
-  window.location.hash = '#/prototype'
-}
-
-function openThemeGuidePage() {
-  showThemePanel.value = false
-  window.location.hash = '#/prototype-core-theme'
-}
-
-function closeThemeGuidePage() {
-  window.location.hash = '#/prototype'
+function goHash(hash: string) {
+  window.location.hash = hash
 }
 
 function openPrototypePage(nextMode?: typeof mode.value) {
   if (nextMode) mode.value = nextMode
-  closeBugPage()
+  goHash('#/prototype')
 }
 
 function openUpdateHistory() {
@@ -1670,8 +1118,6 @@ function handleMobileGestureMove(event: TouchEvent) {
   event.preventDefault()
   mobileGestureTriggered.value = true
   mobilePagePickerVisible.value = true
-  mobilePagePickerQuery.value = ''
-  mobilePagePickerExpandedIds.value = new Set([currentScreen.value])
 }
 
 function resetMobileGesture() {
@@ -1679,27 +1125,10 @@ function resetMobileGesture() {
   mobileGestureTriggered.value = false
 }
 
-function closeMobilePagePicker() {
+function selectMobilePageState(screenId: DisplayScreen['id'], stateId?: string) {
+  go(screenId)
+  if (stateId !== undefined) setPrototypeState(screenId, stateId)
   mobilePagePickerVisible.value = false
-  mobilePagePickerQuery.value = ''
-}
-
-function toggleMobilePagePickerScreen(screenId: string) {
-  const next = new Set(mobilePagePickerExpandedIds.value)
-  if (next.has(screenId)) next.delete(screenId)
-  else next.add(screenId)
-  mobilePagePickerExpandedIds.value = next
-}
-
-function selectMobilePage(screenId: DisplayScreen['id']) {
-  go(screenId)
-  closeMobilePagePicker()
-}
-
-function selectMobilePageState(screenId: DisplayScreen['id'], stateId: string) {
-  go(screenId)
-  setPrototypeState(screenId, stateId)
-  closeMobilePagePicker()
 }
 
 function updateOverviewStageWidth() {
@@ -1812,8 +1241,22 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-    <PrototypeCoreHelpPage v-if="appRoute === 'help'" @close="closeHelpPage" />
-    <PrototypeCoreThemeGuidePage v-else-if="appRoute === 'themeGuide'" @close="closeThemeGuidePage" />
+    <MarkdownDocPage
+      v-if="appRoute === 'help'"
+      title="消费者原型实施操作手册"
+      subtitle="面向人和 AI 的触发词、标准动作与完成判定。"
+      document-label="Prototype Core 操作手册 Markdown 原文"
+      :markdown="guideMarkdown"
+      @close="goHash('#/prototype')"
+    />
+    <MarkdownDocPage
+      v-else-if="appRoute === 'themeGuide'"
+      title="主题实现准则"
+      subtitle="面向人和 AI 的设计系统 token、使用规则与兼容映射。"
+      document-label="Prototype Core 主题实现准则 Markdown 原文"
+      :markdown="themeGuideMarkdown"
+      @close="goHash('#/prototype')"
+    />
     <section v-else-if="!isAuthenticated" class="pc-access flex min-h-screen items-center justify-center px-5 py-10">
       <form
         class="w-full max-w-sm rounded-[28px] border border-line bg-panel p-6 text-center shadow-soft"
@@ -1862,8 +1305,8 @@ onBeforeUnmount(() => {
         <button v-for="view in (['interactive', 'overview', 'flow'] as const)" :key="view" type="button" class="mode-btn" :aria-pressed="appRoute === 'prototype' && mode === view" @click="openPrototypePage(view)">
           {{ view === 'interactive' ? '交互模式' : view === 'overview' ? '全图模式' : '流程模式' }}
         </button>
-        <button class="mode-btn" type="button" :aria-pressed="appRoute === 'testCases'" @click="openTestCasePage">测试用例</button>
-        <button class="mode-btn bug-nav-btn" type="button" :aria-pressed="appRoute === 'bugs'" @click="openBugPage">
+        <button class="mode-btn" type="button" :aria-pressed="appRoute === 'testCases'" @click="mobilePagePickerVisible = false; goHash('#/test-cases')">测试用例</button>
+        <button class="mode-btn bug-nav-btn" type="button" :aria-pressed="appRoute === 'bugs'" @click="goHash('#/bugs')">
           Bug <span v-if="unresolvedBugCount" class="bug-nav-badge">{{ unresolvedBugCount }}</span>
         </button>
       </nav>
@@ -1898,7 +1341,7 @@ onBeforeUnmount(() => {
             type="button"
             aria-label="打开操作手册"
             title="操作手册"
-            @click="openHelpPage"
+            @click="goHash('#/prototype-core-help')"
           >
             <BookOpen class="h-4 w-4" />
           </button>
@@ -1911,7 +1354,7 @@ onBeforeUnmount(() => {
                 <p class="mt-1 text-xs leading-5 text-muted">按 DESIGN.md 扩展颜色、字体和形状变量；旧 --color-* 会继续兼容。</p>
               </div>
               <div class="flex shrink-0 items-center gap-2">
-                <button class="theme-icon-btn" type="button" aria-label="查看主题实现准则" title="查看主题实现准则" @click="openThemeGuidePage">
+                <button class="theme-icon-btn" type="button" aria-label="查看主题实现准则" title="查看主题实现准则" @click="showThemePanel = false; goHash('#/prototype-core-theme')">
                   <BookOpen class="h-4 w-4" />
                 </button>
                 <button class="text-xs font-semibold text-ocean" @click="resetCustomTheme">重置</button>
@@ -1938,72 +1381,16 @@ onBeforeUnmount(() => {
               <button class="theme-file-btn" @click="themeImportInput?.click()">导入主题</button>
               <input ref="themeImportInput" class="hidden" type="file" accept="application/json,.json" @change="importCustomTheme" />
             </div>
-            <p class="theme-section-title">设计系统颜色</p>
-            <div class="theme-color-grid">
-              <label v-for="field in themeDesignColorFields" :key="field.key" class="theme-color-field">
-                <input
-                  type="color"
-                  :value="activeDesignColors[field.key]"
-                  @input="updateCustomThemeDesignColor(field.key, ($event.target as HTMLInputElement).value)"
-                />
-                <span>
-                  <b>{{ field.label }}</b>
-                  <small>{{ field.description }}</small>
-                </span>
-                <input
-                  type="text"
-                  :value="activeDesignColors[field.key]"
-                  @input="updateCustomThemeDesignColor(field.key, ($event.target as HTMLInputElement).value)"
-                />
-              </label>
-            </div>
-            <p class="theme-section-title">字体</p>
-            <div class="theme-token-grid">
-              <label v-for="field in themeTypographyFields" :key="field.key" class="theme-token-field">
-                <span>
-                  <b>{{ field.label }}</b>
-                  <small>{{ field.description }}</small>
-                </span>
-                <input
-                  type="text"
-                  :value="themeOptions.find((theme) => theme.id === selectedThemeId)?.typography[field.key]"
-                  @input="updateCustomThemeTypography(field.key, ($event.target as HTMLInputElement).value)"
-                />
-              </label>
-            </div>
-            <p class="theme-section-title">形状</p>
-            <div class="theme-token-grid">
-              <label v-for="field in themeRadiusFields" :key="field.key" class="theme-token-field">
-                <span>
-                  <b>{{ field.label }}</b>
-                  <small>{{ field.description }}</small>
-                </span>
-                <input
-                  type="text"
-                  :value="themeOptions.find((theme) => theme.id === selectedThemeId)?.radius[field.key]"
-                  @input="updateCustomThemeRadius(field.key, ($event.target as HTMLInputElement).value)"
-                />
-              </label>
-            </div>
-            <p class="theme-section-title">内核兼容颜色</p>
-            <div class="theme-color-grid">
-              <label v-for="field in themeColorFields" :key="field.key" class="theme-color-field">
-                <input
-                  type="color"
-                  :value="activeThemeColors[field.key]"
-                  @input="updateCustomThemeColor(field.key, ($event.target as HTMLInputElement).value)"
-                />
-                <span>
-                  <b>{{ field.label }}</b>
-                  <small>{{ field.description }}</small>
-                </span>
-                <input
-                  type="text"
-                  :value="activeThemeColors[field.key]"
-                  @input="updateCustomThemeColor(field.key, ($event.target as HTMLInputElement).value)"
-                />
-              </label>
-            </div>
+            <template v-for="section in themeEditorSections" :key="section.title">
+              <p class="theme-section-title">{{ section.title }}</p>
+              <div :class="section.kind === 'color' ? 'theme-color-grid' : 'theme-token-grid'">
+                <label v-for="field in section.fields" :key="field.key" :class="section.kind === 'color' ? 'theme-color-field' : 'theme-token-field'">
+                  <input v-if="section.kind === 'color'" type="color" :value="field.value" @input="field.update(($event.target as HTMLInputElement).value)" />
+                  <span><b>{{ field.label }}</b><small>{{ field.description }}</small></span>
+                  <input type="text" :value="field.value" @input="field.update(($event.target as HTMLInputElement).value)" />
+                </label>
+              </div>
+            </template>
           </div>
     </div>
     </div>
@@ -2015,9 +1402,9 @@ onBeforeUnmount(() => {
       :current-state-id="activePrototypeStateId"
       :author-name="annotationAuthorName"
       @update:author-name="annotationAuthorName = $event"
-      @close="closeTestCasePage"
+      @close="goHash('#/prototype')"
     />
-    <BugReportPage v-else-if="appRoute === 'bugs'" @close="closeBugPage" />
+    <BugReportPage v-else-if="appRoute === 'bugs'" @close="goHash('#/prototype')" />
 
     <section
       v-if="appRoute === 'prototype'"
@@ -2159,14 +1546,14 @@ onBeforeUnmount(() => {
           <div
             :class="[
               effectiveMode === 'overview' ? 'overview-canvas' : effectiveMode === 'flow' ? 'flow-grid' : 'grid gap-6 place-items-center',
-              { 'is-flow-panning': isFlowPanning, 'is-overview-panning': isOverviewPanning },
+              { 'is-flow-panning': isFlowPanning, 'is-overview-panning': Boolean(overviewPan.drag.value) },
             ]"
             :style="effectiveMode === 'flow' ? flowGridStyle : undefined"
-            @mousedown="effectiveMode === 'flow' ? startFlowPan($event) : effectiveMode === 'overview' ? startOverviewPan($event) : undefined"
-            @mousemove="effectiveMode === 'flow' ? moveFlowPan($event) : effectiveMode === 'overview' ? moveOverviewPan($event) : undefined"
-            @mouseup="effectiveMode === 'flow' ? stopFlowPan() : stopOverviewPan()"
-            @mouseleave="effectiveMode === 'flow' ? stopFlowPan() : stopOverviewPan()"
-            @wheel="effectiveMode === 'flow' ? zoomFlowAtPoint($event) : effectiveMode === 'overview' ? zoomOverviewAtPoint($event) : undefined"
+            @mousedown="effectiveMode === 'flow' ? startFlowPan($event) : effectiveMode === 'overview' ? overviewPan.startDrag($event) : undefined"
+            @mousemove="effectiveMode === 'flow' ? moveFlowPan($event) : effectiveMode === 'overview' ? overviewPan.moveDrag($event) : undefined"
+            @mouseup="effectiveMode === 'flow' ? stopFlowPan() : overviewPan.stopDrag()"
+            @mouseleave="effectiveMode === 'flow' ? stopFlowPan() : overviewPan.stopDrag()"
+            @wheel="effectiveMode === 'flow' ? zoomFlowAtPoint($event) : effectiveMode === 'overview' ? overviewPan.zoomAtWheel($event) : undefined"
           >
             <div
               ref="overviewGridRef"
@@ -2371,7 +1758,7 @@ onBeforeUnmount(() => {
               :disabled="collaborationBootstrapStatus === 'running'"
               @click="initializeRemoteCollaborationData"
             >
-              {{ collaborationBootstrapStatus === 'running' ? `${collaborationBootstrapProgress.current}/${collaborationBootstrapProgress.total}` : collaborationAllRemote ? '检查远端资料' : '初始化到 Gitee' }}
+              {{ collaborationBootstrapStatus === 'running' ? `${collaborationBootstrapProgress.current}/${collaborationBootstrapProgress.total}` : collaborationAllRemote ? '检查远端资料' : `初始化到${remoteSourceLabel}` }}
             </button>
             <button class="environment-check-trigger" type="button" @click="showEnvironmentCheckPanel = true">
               检查本地环境变量
@@ -2400,31 +1787,11 @@ onBeforeUnmount(() => {
         </aside>
       </div>
     </footer>
-    <div v-if="showEnvironmentCheckPanel && appRoute === 'prototype' && !isMobilePureInteractive && !presentationMode" class="environment-check-backdrop pc-scrim" @click.self="showEnvironmentCheckPanel = false">
-      <section class="environment-check-panel pc-dialog" role="dialog" aria-modal="true" aria-labelledby="environment-check-title">
-        <header>
-          <div>
-            <h2 id="environment-check-title">环境变量检查</h2>
-            <p :class="{ 'has-missing': environmentMissingCount > 0 }">
-              {{ environmentConfiguredCount }} / {{ environmentCheckTotal }} 已配置
-              <template v-if="environmentMissingCount"> · 缺失 {{ environmentMissingCount }} 项</template>
-            </p>
-          </div>
-          <button type="button" aria-label="关闭环境变量检查" @click="showEnvironmentCheckPanel = false">×</button>
-        </header>
-        <div class="environment-check-groups">
-          <section v-for="group in environmentCheckGroups" :key="group.id">
-            <h3>{{ group.title }}</h3>
-            <div v-for="item in group.items" :key="item.name" class="environment-check-row" :class="{ missing: !item.configured }">
-              <span aria-hidden="true">{{ item.configured ? '✓' : '✕' }}</span>
-              <code>{{ item.name }}</code>
-              <b>{{ item.configured ? '已配置' : '请配置' }}</b>
-            </div>
-          </section>
-        </div>
-        <footer>仅检查配置是否存在，不读取、展示或记录任何配置值。</footer>
-      </section>
-    </div>
+    <EnvironmentCheckModal
+      v-if="showEnvironmentCheckPanel && appRoute === 'prototype' && !isMobilePureInteractive && !presentationMode"
+      :runtime-config="runtimeConfig"
+      @close="showEnvironmentCheckPanel = false"
+    />
     <Transition name="shortcut-toast">
       <div v-if="appRoute === 'prototype' && interactionModeToastVisible && !isMobilePureInteractive && !presentationMode" class="interaction-mode-toast" role="status">
         按快捷键 P 可以进入/退出演示模式
@@ -2435,113 +1802,30 @@ onBeforeUnmount(() => {
         还未配置产品文档地址，请在 PrototypeProductDefinition.document.url 中配置
       </div>
     </Transition>
-    <div v-if="appRoute === 'prototype' && pageDescriptionEditing && !isMobilePureInteractive" class="page-description-dialog-backdrop pc-scrim" @click.self="cancelPageDescriptionEdit">
-      <section class="page-description-dialog pc-dialog">
-        <div class="page-description-dialog-head">
-          <div>
-            <p>{{ currentPageDescription ? '编辑页面描述' : '新增页面描述' }}</p>
-            <span>{{ currentMeta.code }} · {{ currentMeta.title }}<template v-if="currentPrototypeStateLabel"> · {{ currentPrototypeStateLabel }}</template></span>
-          </div>
-          <button type="button" aria-label="关闭页面描述编辑" @click="cancelPageDescriptionEdit">×</button>
-        </div>
-        <form class="page-description-form" @submit.prevent="handlePageDescriptionSave">
-          <p v-if="!currentPageDescription" class="annotation-empty">{{ coreText('pageDescriptionEmpty') }}</p>
-          <small v-else-if="currentPageDescriptionUpdatedLabel" class="page-description-meta">{{ currentPageDescriptionUpdatedLabel }}</small>
-          <div class="page-description-editor-source-row">
-            <div class="page-description-source-switcher" aria-label="切换编辑数据源">
-              <button
-                v-for="option in pageDescriptionSourceOptions"
-                :key="option.source"
-                type="button"
-                :class="{ active: pageDescriptionSelectedSource === option.source }"
-                :aria-pressed="pageDescriptionSelectedSource === option.source"
-                @click="selectPageDescriptionSource(option.source); pageDescriptionActionNotice = ''"
-              >
-                <component :is="option.icon" aria-hidden="true" />
-                <span>{{ option.label }}</span>
-              </button>
-            </div>
-            <small>{{ selectedPageDescriptionSourceStatus }}</small>
-          </div>
-          <fieldset class="page-description-editor-fields" :disabled="pageDescriptionSelectedSource === 'local-seed'">
-            <label class="page-description-highlight-field">
-              <input v-model="pageDescriptionEditor.highlighted" type="checkbox" />
-              <span>重点标注当前状态页</span>
-            </label>
-            <section v-if="pageDescriptionEditor.highlighted" class="page-description-highlight-colors">
-              <span>标记颜色</span>
-              <div class="page-description-highlight-swatches">
-                <button
-                  v-for="color in [...presetHighlightColors, ...customHighlightColors]"
-                  :key="color"
-                  type="button"
-                  :class="{ active: pageDescriptionEditor.highlightColor === color }"
-                  :style="{ backgroundColor: color }"
-                  :aria-label="`选择颜色 ${color}`"
-                  :title="color"
-                  @click="selectHighlightColor(color)"
-                />
-              </div>
-              <div class="page-description-custom-color">
-                <input v-model="customHighlightColorInput" type="text" maxlength="7" placeholder="#12b981" @keydown.enter.prevent="addCustomHighlightColor" />
-                <button type="button" @click="addCustomHighlightColor">新增</button>
-              </div>
-              <small v-if="customHighlightColorNotice">{{ customHighlightColorNotice }}</small>
-            </section>
-            <label>
-              <span>{{ coreText('pageDescriptionPurpose') }}</span>
-              <textarea v-model="pageDescriptionEditor.purpose" :placeholder="coreText('pageDescriptionPurposePlaceholder')" />
-            </label>
-            <label>
-              <span>{{ coreText('pageDescriptionStructure') }}</span>
-              <textarea v-model="pageDescriptionEditor.structure" :placeholder="coreText('pageDescriptionStructurePlaceholder')" />
-            </label>
-            <label>
-              <span>{{ coreText('pageDescriptionFeatures') }}</span>
-              <textarea v-model="pageDescriptionEditor.features" :placeholder="coreText('pageDescriptionFeaturesPlaceholder')" />
-            </label>
-            <label>
-              <span>{{ coreText('pageDescriptionFlowPosition') }}</span>
-              <textarea v-model="pageDescriptionEditor.flowPosition" :placeholder="coreText('pageDescriptionFlowPlaceholder')" />
-            </label>
-            <label>
-              <span>交互规则</span>
-              <textarea v-model="pageDescriptionEditor.interactionRules" placeholder="说明用户操作后的页面跳转、状态变化、按钮行为和不可直接跳过的流程。" />
-            </label>
-            <label>
-              <span>状态判断依据</span>
-              <textarea v-model="pageDescriptionEditor.stateCriteria" placeholder="用中文业务语义说明页面展示依赖哪些状态，不写接口字段名。" />
-            </label>
-            <label>
-              <span>异常与边界</span>
-              <textarea v-model="pageDescriptionEditor.edgeCases" placeholder="说明空态、失败态、权限、断连、重复点击、数据不足等边界。" />
-            </label>
-            <label>
-              <span>开发验收</span>
-              <textarea v-model="pageDescriptionEditor.acceptanceCriteria" placeholder="说明开发完成后如何判断页面、状态、流程和指标语义实现正确。" />
-            </label>
-            <label>
-              <span>补充说明</span>
-              <textarea v-model="pageDescriptionEditor.developmentNotes" :placeholder="coreText('pageDescriptionDevelopmentPlaceholder')" />
-            </label>
-          </fieldset>
-          <small v-if="pageDescriptionActionNotice" class="page-description-action-notice">{{ pageDescriptionActionNotice }}</small>
-          <div class="page-description-form-actions" :class="{ 'has-three-actions': pageDescriptionSelectedSource === 'local-cache' }">
-            <button type="button" @click="cancelPageDescriptionEdit">{{ coreText('annotationCancel') }}</button>
-            <button v-if="pageDescriptionSelectedSource === 'gitee'" type="submit" :disabled="annotationSyncStatus === 'syncing' || !collaborationContext.remoteWritable">保存到 Gitee</button>
-            <button v-if="pageDescriptionSelectedSource === 'local-cache'" type="button" @click="handlePageDescriptionCacheSave">保存缓存</button>
-            <button
-              v-if="pageDescriptionSelectedSource !== 'gitee'"
-              type="button"
-              :disabled="annotationSyncStatus === 'syncing' || !selectedPageDescriptionSourceAvailable || !collaborationContext.remoteWritable"
-              @click="handlePageDescriptionSourcePush"
-            >
-              推送到 Gitee
-            </button>
-          </div>
-        </form>
-      </section>
-    </div>
+    <PageDescriptionEditModal
+      v-if="appRoute === 'prototype' && pageDescriptionEditing && !isMobilePureInteractive"
+      :project-id="collaborationContext.projectId"
+      :screen-code="currentMeta.code"
+      :screen-title="currentMeta.title"
+      :state-label="currentPrototypeStateLabel"
+      :has-current="Boolean(currentPageDescription)"
+      :updated-label="currentPageDescriptionUpdatedLabel"
+      :selected-source="pageDescriptionSelectedSource"
+      :remote-source="remoteSource"
+      :remote-label="remoteSourceLabel"
+      :source-options="pageDescriptionSourceOptions"
+      :source-status="selectedPageDescriptionSourceStatus"
+      :source-available="selectedPageDescriptionSourceAvailable"
+      :syncing="annotationSyncStatus === 'syncing'"
+      :remote-writable="collaborationContext.remoteWritable"
+      :editor="pageDescriptionEditor"
+      :action-notice="pageDescriptionActionNotice"
+      @close="cancelPageDescriptionEdit"
+      @save="handlePageDescriptionSave"
+      @save-cache="handlePageDescriptionCacheSave"
+      @push-source="handlePageDescriptionSourcePush"
+      @select-source="selectPageDescriptionSource($event); pageDescriptionActionNotice = ''"
+    />
     <div
       v-if="appRoute === 'prototype' && hoveredAnnotation && !isMobilePureInteractive && !presentationMode"
       class="annotation-popover annotation-floating-popover"
@@ -2564,107 +1848,17 @@ onBeforeUnmount(() => {
       <p>{{ hoveredAnnotation.featureDescription }}</p>
       <small>{{ hoveredAnnotation.specialNote }}</small>
     </div>
-    <div v-if="appRoute === 'prototype' && annotationDraft && !isMobilePureInteractive" class="annotation-form-backdrop">
-      <form class="annotation-form pc-dialog" @submit.prevent="saveAnnotationDraft">
-        <h3>{{ coreText('annotationFormTitle') }}</h3>
-        <label>
-          <span>{{ coreText('annotationFeatureName') }}</span>
-          <input v-model="annotationDraft.featureName" type="text" :placeholder="coreText('annotationNamePlaceholder')" />
-        </label>
-        <label>
-          <span>{{ coreText('annotationFeatureDescription') }}</span>
-          <textarea v-model="annotationDraft.featureDescription" :placeholder="coreText('annotationDescPlaceholder')" />
-        </label>
-        <label>
-          <span>{{ coreText('annotationSpecialNote') }}</span>
-          <textarea v-model="annotationDraft.specialNote" :placeholder="coreText('annotationNotePlaceholder')" />
-        </label>
-        <section class="annotation-color-field">
-          <span>注释点颜色</span>
-          <div class="annotation-color-swatches">
-            <button
-              v-for="color in [...presetAnnotationColors, ...customAnnotationColors]"
-              :key="color"
-              type="button"
-              :class="{ active: annotationDraft.color === color }"
-              :style="{ backgroundColor: color }"
-              :aria-label="`选择颜色 ${color}`"
-              :title="color"
-              @click="selectAnnotationColor(color, 'draft')"
-            />
-          </div>
-          <div class="annotation-custom-color">
-            <input v-model="customAnnotationColorInput" type="text" maxlength="7" placeholder="#12b981" @keydown.enter.prevent="addCustomAnnotationColor('draft')" />
-            <button type="button" @click="addCustomAnnotationColor('draft')">新增</button>
-          </div>
-          <small v-if="customAnnotationColorNotice">{{ customAnnotationColorNotice }}</small>
-        </section>
-        <label>
-          <span>{{ coreText('annotationAuthorName') }}</span>
-          <input v-model="annotationAuthorName" type="text" :placeholder="coreText('annotationAuthorPlaceholder')" />
-        </label>
-        <div class="annotation-form-actions">
-          <button type="button" @click="cancelAnnotationDraft">{{ coreText('annotationCancel') }}</button>
-          <button
-            type="submit"
-            :disabled="!annotationDraft.featureName.trim() || !annotationDraft.featureDescription.trim() || !annotationDraft.specialNote.trim() || !annotationAuthorName.trim()"
-          >
-            {{ coreText('annotationSave') }}
-          </button>
-        </div>
-      </form>
-    </div>
-    <div v-if="appRoute === 'prototype' && activeAnnotation && !isMobilePureInteractive" class="annotation-form-backdrop">
-      <form class="annotation-form pc-dialog" @submit.prevent="saveAnnotationEdit">
-        <h3>{{ annotationDialogMode === 'edit' ? coreText('annotationEditTitle') : coreText('annotationDetailTitle') }}</h3>
-        <label>
-          <span>{{ coreText('annotationFeatureName') }}</span>
-          <input v-model="annotationEditor.featureName" type="text" :readonly="annotationDialogMode === 'view'" />
-        </label>
-        <label>
-          <span>{{ coreText('annotationFeatureDescription') }}</span>
-          <textarea v-model="annotationEditor.featureDescription" :readonly="annotationDialogMode === 'view'" />
-        </label>
-        <label>
-          <span>{{ coreText('annotationSpecialNote') }}</span>
-          <textarea v-model="annotationEditor.specialNote" :readonly="annotationDialogMode === 'view'" />
-        </label>
-        <section v-if="annotationDialogMode === 'edit'" class="annotation-color-field">
-          <span>注释点颜色</span>
-          <div class="annotation-color-swatches">
-            <button
-              v-for="color in [...presetAnnotationColors, ...customAnnotationColors]"
-              :key="color"
-              type="button"
-              :class="{ active: annotationEditor.color === color }"
-              :style="{ backgroundColor: color }"
-              :aria-label="`选择颜色 ${color}`"
-              :title="color"
-              @click="selectAnnotationColor(color, 'editor')"
-            />
-          </div>
-          <div class="annotation-custom-color">
-            <input v-model="customAnnotationColorInput" type="text" maxlength="7" placeholder="#12b981" @keydown.enter.prevent="addCustomAnnotationColor('editor')" />
-            <button type="button" @click="addCustomAnnotationColor('editor')">新增</button>
-          </div>
-          <small v-if="customAnnotationColorNotice">{{ customAnnotationColorNotice }}</small>
-        </section>
-        <label v-if="annotationDialogMode === 'edit'">
-          <span>{{ coreText('annotationAuthorName') }}</span>
-          <input v-model="annotationAuthorName" type="text" :placeholder="coreText('annotationAuthorPlaceholder')" />
-        </label>
-        <div class="annotation-form-actions" :class="{ single: annotationDialogMode === 'view' }">
-          <button type="button" @click="closeAnnotationDialog">{{ annotationDialogMode === 'edit' ? coreText('annotationCancel') : coreText('close') }}</button>
-          <button
-            v-if="annotationDialogMode === 'edit'"
-            type="submit"
-            :disabled="!annotationEditor.featureName.trim() || !annotationEditor.featureDescription.trim() || !annotationEditor.specialNote.trim() || !annotationAuthorName.trim()"
-          >
-            {{ coreText('annotationSave') }}
-          </button>
-        </div>
-      </form>
-    </div>
+    <AnnotationEditModal
+      v-if="appRoute === 'prototype' && activeAnnotationModal && !isMobilePureInteractive"
+      v-model:author-name="annotationAuthorName"
+      :project-id="collaborationContext.projectId"
+      :mode="activeAnnotationModal.mode"
+      :title="activeAnnotationModal.title"
+      :readonly="activeAnnotationModal.readonly"
+      :model="activeAnnotationModal.model"
+      @close="closeActiveAnnotationModal"
+      @submit="submitActiveAnnotationModal"
+    />
     <template v-if="appRoute === 'prototype' && pageDescriptionReaderVisible">
       <dialog id="workbench-description-modal" ref="pageDescriptionReaderDialog" class="pc-description-modal pc-dialog" aria-labelledby="workbench-description-title" @cancel.prevent="closePageDescriptionReader()" @click.self="closePageDescriptionReader()"></dialog>
       <Teleport defer :to="pageDescriptionReaderDocked ? '#workbench-description-dock' : '#workbench-description-modal'">
@@ -2733,169 +1927,35 @@ onBeforeUnmount(() => {
       </section>
       </Teleport>
     </template>
-    <div v-if="appRoute === 'prototype' && showPrototypeHealthPanel && !isMobilePureInteractive" class="prototype-health-backdrop" @click.self="showPrototypeHealthPanel = false">
-      <section class="prototype-health-panel" role="dialog" aria-modal="true" aria-label="原型健康检查">
-        <div class="prototype-health-head">
-          <div>
-            <p>原型健康检查</p>
-            <span>页面描述覆盖率优先读取云端 manifest；云端文件全量检查请运行 pnpm validate:remote</span>
-          </div>
-          <button type="button" aria-label="关闭健康检查" @click="showPrototypeHealthPanel = false">×</button>
-        </div>
+    <PrototypeHealthModal
+      v-if="appRoute === 'prototype' && showPrototypeHealthPanel && !isMobilePureInteractive"
+      :screens="screens"
+      :main-flows="mainFlows"
+      :page-descriptions="pageDescriptions"
+      :page-description-manifest="pageDescriptionManifest"
+      :annotation-remote-ready="annotationRemoteReady"
+      :get-prototype-state-options="getPrototypeStateOptions"
+      :annotation-count-by-screen="annotationCountByScreen"
+      @close="showPrototypeHealthPanel = false"
+    />
+    <UpdateHistoryModal
+      v-if="appRoute === 'prototype' && showUpdateHistory && !isMobilePureInteractive"
+      :history="updateHistory"
+      :configured="updateHistoryConfigured"
+      @close="showUpdateHistory = false"
+    />
 
-        <div class="prototype-health-tabs">
-          <button type="button" :class="{ active: prototypeHealthTab === 'overview' }" @click="prototypeHealthTab = 'overview'">总览</button>
-          <button type="button" :class="{ active: prototypeHealthTab === 'matrix' }" @click="prototypeHealthTab = 'matrix'">页面/状态矩阵</button>
-        </div>
-
-        <template v-if="prototypeHealthTab === 'overview'">
-          <div class="prototype-health-stat-grid">
-            <section v-for="stat in prototypeHealthStats" :key="stat.label">
-              <span>{{ stat.label }}</span>
-              <strong>{{ stat.value }}</strong>
-              <small>{{ stat.detail }}</small>
-            </section>
-          </div>
-
-          <div class="prototype-health-section">
-            <div class="prototype-health-section-head">
-              <p>问题清单</p>
-              <span>{{ prototypeHealthIssues.filter((issue) => issue.tone !== 'success').length }} 个待关注项</span>
-            </div>
-            <div class="prototype-health-issues">
-              <section v-for="issue in prototypeHealthIssues" :key="issue.title" :class="`is-${issue.tone}`">
-                <b>{{ issue.title }}</b>
-                <p>{{ issue.detail }}</p>
-              </section>
-            </div>
-          </div>
-        </template>
-
-        <div v-else class="prototype-health-section prototype-health-matrix-section">
-          <div class="prototype-health-section-head">
-            <p>页面/状态矩阵</p>
-            <span>按页面聚合状态、流程覆盖、描述覆盖和注释数量</span>
-          </div>
-          <div class="prototype-health-table-wrap">
-            <table class="prototype-health-table">
-              <thead>
-                <tr>
-                  <th>编号</th>
-                  <th>页面</th>
-                  <th>状态</th>
-                  <th>流程</th>
-                  <th>描述</th>
-                  <th>注释</th>
-                  <th>缺失描述</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in prototypeMatrixRows" :key="row.id" :class="{ 'has-gap': row.describedCount < row.stateCount || !row.inFlow }">
-                  <td>{{ row.code }}</td>
-                  <td>
-                    <b>{{ row.title }}</b>
-                    <small>{{ row.id }}</small>
-                  </td>
-                  <td>{{ row.stateCount }}</td>
-                  <td>{{ row.inFlow ? `${row.flowCount} 个节点` : '未覆盖' }}</td>
-                  <td>{{ row.descriptionRatio }}</td>
-                  <td>{{ row.annotationCount }}</td>
-                  <td>{{ row.missingDescriptions.length ? row.missingDescriptions.join('、') : '完整' }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-    </div>
-    <div v-if="appRoute === 'prototype' && showUpdateHistory && !isMobilePureInteractive" class="pc-scrim fixed inset-0 z-[130] flex items-center justify-center px-4" @click.self="showUpdateHistory = false">
-      <section class="pc-dialog w-full max-w-xl border p-5 text-left" role="dialog" aria-label="更新历史">
-        <div class="flex items-start justify-between gap-4">
-          <div>
-            <h2 class="text-lg font-semibold text-ink">更新历史</h2>
-            <p class="mt-1 text-xs text-muted">最近一次更新时间：{{ latestUpdateTime }}</p>
-          </div>
-          <button class="pc-tool-button" type="button" aria-label="关闭更新历史" @click="showUpdateHistory = false">
-            ×
-          </button>
-        </div>
-        <div class="mt-4 max-h-[60vh] space-y-3 overflow-y-auto pr-1">
-          <section v-for="item in updateHistory" :key="item.hash" class="overflow-hidden rounded-[16px] bg-soft transition">
-            <button type="button" class="w-full p-3 text-left" @click="toggleHistoryDetail(item.hash)">
-              <div class="flex items-center justify-between gap-3">
-                <p class="text-sm font-semibold text-ink">{{ item.date }}</p>
-                <div class="flex shrink-0 items-center gap-2">
-                  <code class="rounded-full bg-panel px-2 py-1 text-xs text-muted">{{ item.hash }}</code>
-                  <span class="text-sm text-muted transition-transform duration-200" :class="{ 'rotate-180': expandedHistoryHash === item.hash }">⌄</span>
-                </div>
-              </div>
-              <p class="mt-2 text-sm leading-5 text-muted">{{ item.message }}</p>
-            </button>
-            <div v-if="expandedHistoryHash === item.hash" class="border-t border-line bg-panel/60 px-3 py-3">
-              <div v-if="historyDetailLines(item).length" class="space-y-2">
-                <p v-for="line in historyDetailLines(item)" :key="`${item.hash}-${line}`" class="rounded-[12px] bg-panel px-3 py-2 text-xs leading-5 text-muted">
-                  {{ line }}
-                </p>
-              </div>
-              <p v-else class="rounded-[12px] bg-panel px-3 py-2 text-xs leading-5 text-muted">暂无更多修改细节</p>
-            </div>
-          </section>
-          <p v-if="!updateHistory.length" class="rounded-[16px] bg-soft p-3 text-sm text-muted">
-            {{ updateHistoryConfigured ? '暂无提交记录' : '业务侧尚未接入更新历史，请在 PrototypeProductDefinition.updateHistory 中配置' }}
-          </p>
-        </div>
-      </section>
-    </div>
-
-    <div
+    <MobilePagePickerModal
       v-if="appRoute === 'prototype' && mobilePagePickerVisible && isMobilePureInteractive"
-      class="mobile-page-picker-backdrop"
-      @click.self="closeMobilePagePicker"
-    >
-      <section class="mobile-page-picker">
-        <div class="mobile-page-picker-handle" />
-        <header class="mobile-page-picker-head">
-          <div>
-            <h2>快速切换页面</h2>
-            <p>选择页面或页面状态，直接进入目标画面</p>
-          </div>
-          <div class="mobile-page-picker-head-actions">
-            <button type="button" @click="openTestCasePage">测试用例</button>
-            <button type="button" @click="closeMobilePagePicker">关闭</button>
-          </div>
-        </header>
-        <input v-model="mobilePagePickerQuery" class="mobile-page-picker-search" type="search" placeholder="搜索 P 编号、页面或状态" />
-        <div class="mobile-page-picker-list">
-          <section v-for="item in mobilePagePickerItems" :key="item.screen.id" class="mobile-page-picker-item">
-            <button
-              type="button"
-              class="mobile-page-picker-screen"
-              :class="{ active: currentScreen === item.screen.id }"
-              @click="item.states.length ? toggleMobilePagePickerScreen(item.screen.id) : selectMobilePage(item.screen.id)"
-            >
-              <span class="mobile-page-picker-code">{{ item.screen.code }}</span>
-              <span class="mobile-page-picker-copy">
-                <b>{{ item.screen.title }}</b>
-                <small>{{ item.screen.subtitle }}</small>
-              </span>
-              <span v-if="item.states.length" class="mobile-page-picker-count">{{ item.states.length }}</span>
-            </button>
-            <div v-if="item.states.length && (item.forceExpanded || mobilePagePickerExpandedIds.has(item.screen.id))" class="mobile-page-picker-states">
-              <button
-                v-for="state in item.states"
-                :key="state.id"
-                type="button"
-                :class="{ active: currentScreen === item.screen.id && activePrototypeStateId === state.id }"
-                @click="selectMobilePageState(item.screen.id, state.id)"
-              >
-                <span />
-                {{ state.label }}
-              </button>
-            </div>
-          </section>
-        </div>
-      </section>
-    </div>
+      :screens="screens"
+      :current-screen="currentScreen"
+      :active-state-id="activePrototypeStateId"
+      :get-state-options="getPrototypeStateOptions"
+      @close="mobilePagePickerVisible = false"
+      @open-test-cases="mobilePagePickerVisible = false; goHash('#/test-cases')"
+      @select-screen="selectMobilePageState"
+      @select-state="selectMobilePageState"
+    />
 
     <button
       v-if="appRoute === 'prototype' && presentationMode"

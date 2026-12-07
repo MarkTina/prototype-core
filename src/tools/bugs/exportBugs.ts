@@ -1,5 +1,6 @@
 import type { Workbook, Worksheet } from 'exceljs'
 import type { ProductBug, ProductBugAttachment } from './types'
+import { downloadBlob } from '../../utils/dom.mjs'
 
 const HEADER_FILL = 'FF1D1D1F'
 const HEADER_TEXT = 'FFFFFFFF'
@@ -27,6 +28,9 @@ export interface BugExportResult {
 }
 
 function exportPreviewUrl(url: string) {
+  if (url.includes('/api/v1/uploads/')) {
+    return /[?&]w=\d+/.test(url) ? url : `${url}${url.includes('?') ? '&' : '?'}w=240`
+  }
   return `${url}${url.includes('?') ? '&' : '?'}${EXPORT_PREVIEW_PROCESS}`
 }
 
@@ -230,14 +234,6 @@ export async function buildBugsWorkbook(
 export function bugExportFilename(now = new Date()) {
   const part = (value: number) => String(value).padStart(2, '0')
   return `bugs-${now.getFullYear()}${part(now.getMonth() + 1)}${part(now.getDate())}-${part(now.getHours())}${part(now.getMinutes())}${part(now.getSeconds())}.xlsx`
-}
-
-function downloadBlob(blob: Blob, filename: string) {
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = filename
-  link.click()
-  URL.revokeObjectURL(link.href)
 }
 
 export async function exportBugsExcel(

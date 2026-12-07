@@ -70,7 +70,9 @@ function normalizeBug(raw: unknown): ProductBug | null {
   const updatedAt = typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : createdAt
 
   return {
+    ...(typeof item.uid === 'string' && item.uid.trim() ? { uid: item.uid.trim() } : {}),
     id: item.id,
+    ...(typeof item.revision === 'number' && Number.isFinite(item.revision) ? { revision: item.revision } : {}),
     title: item.title.trim(),
     type: item.type,
     severity: isBugSeverity(item.severity) ? item.severity : 'P2',
