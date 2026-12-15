@@ -1445,51 +1445,53 @@ onBeforeUnmount(() => {
             'can-scroll-down': interactiveSideNavCanScrollDown,
           }"
         >
-          <h2 class="pc-pane-title">页面目录</h2>
-          <div v-if="!interactiveFlowNavCollapsed" class="interactive-side-nav-scroll-wrap">
-            <div
-              ref="interactiveSideNavRef"
-              class="interactive-side-nav-scroll"
-              @scroll="updateInteractiveSideNavScroll"
-            >
-              <button
-                v-for="screen in screens"
-                :key="screen.id"
-                class="nav-row"
-                :class="{ active: currentScreen === screen.id }"
-                :aria-current="currentScreen === screen.id ? 'page' : undefined"
-                @click="goToAnnotatedScreen(screen.id)"
+          <div class="interactive-side-nav-inner">
+            <h2 class="pc-pane-title">页面目录</h2>
+            <div v-if="!interactiveFlowNavCollapsed" class="interactive-side-nav-scroll-wrap">
+              <div
+                ref="interactiveSideNavRef"
+                class="interactive-side-nav-scroll"
+                @scroll="updateInteractiveSideNavScroll"
               >
-                <span
-                  class="platform-badge"
-                  :class="screen.platform === 'pc' ? 'is-pc' : 'is-mobile'"
-                  aria-hidden="true"
-                >{{ screen.platform === 'pc' ? 'P' : 'M' }}</span>
-                <component :is="screen.icon" class="h-4 w-4" />
-                <span
-                  v-if="isScreenHighlighted(screen.id)"
-                  class="screen-highlight-bookmark"
-                  :style="{ backgroundColor: highlightColorForScreen(screen.id) }"
-                  aria-hidden="true"
-                />
-                <span class="flex-1 text-left">{{ screen.code }} {{ screen.title }}</span>
-                <div class="ml-auto flex items-center gap-2">
-                  <span v-if="annotationCountByScreen(screen.id)" class="annotation-nav-badge">{{ annotationCountByScreen(screen.id) }}</span>
-                </div>
-              </button>
+                <button
+                  v-for="screen in screens"
+                  :key="screen.id"
+                  class="nav-row"
+                  :class="{ active: currentScreen === screen.id }"
+                  :aria-current="currentScreen === screen.id ? 'page' : undefined"
+                  @click="goToAnnotatedScreen(screen.id)"
+                >
+                  <span
+                    class="platform-badge"
+                    :class="screen.platform === 'pc' ? 'is-pc' : 'is-mobile'"
+                    aria-hidden="true"
+                  >{{ screen.platform === 'pc' ? 'P' : 'M' }}</span>
+                  <component :is="screen.icon" class="h-4 w-4" />
+                  <span
+                    v-if="isScreenHighlighted(screen.id)"
+                    class="screen-highlight-bookmark"
+                    :style="{ backgroundColor: highlightColorForScreen(screen.id) }"
+                    aria-hidden="true"
+                  />
+                  <span class="flex-1 text-left">{{ screen.code }} {{ screen.title }}</span>
+                  <div class="ml-auto flex items-center gap-2">
+                    <span v-if="annotationCountByScreen(screen.id)" class="annotation-nav-badge">{{ annotationCountByScreen(screen.id) }}</span>
+                  </div>
+                </button>
+              </div>
+              <svg v-if="interactiveSideNavCanScrollUp" class="side-nav-scroll-hint-top" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              <svg v-if="interactiveSideNavCanScrollDown" class="side-nav-scroll-hint-bottom" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
             </div>
-            <svg v-if="interactiveSideNavCanScrollUp" class="side-nav-scroll-hint-top" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-            <svg v-if="interactiveSideNavCanScrollDown" class="side-nav-scroll-hint-bottom" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+            <PrototypeStateSwitcher
+              v-if="!interactiveFlowNavCollapsed && !presentationMode && prototypeStateOptions.length && activePrototypeStateId"
+              :title="coreText('prototypeStateSwitch')"
+              :options="prototypeStateOptions"
+              :active-id="activePrototypeStateId"
+              :count-for-state="(stateId) => annotationCountByState(currentScreen, stateId)"
+              :highlighted-colors="activeScreenHighlightedStateColors"
+              @change="setPrototypeState(currentScreen, $event)"
+            />
           </div>
-          <PrototypeStateSwitcher
-            v-if="!interactiveFlowNavCollapsed && !presentationMode && prototypeStateOptions.length && activePrototypeStateId"
-            :title="coreText('prototypeStateSwitch')"
-            :options="prototypeStateOptions"
-            :active-id="activePrototypeStateId"
-            :count-for-state="(stateId) => annotationCountByState(currentScreen, stateId)"
-            :highlighted-colors="activeScreenHighlightedStateColors"
-            @change="setPrototypeState(currentScreen, $event)"
-          />
         </aside>
 
         <aside v-if="effectiveMode === 'overview'" class="overview-side-nav" aria-label="全图显示设置">

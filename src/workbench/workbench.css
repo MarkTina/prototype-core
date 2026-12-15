@@ -157,11 +157,15 @@
 .pc-workbench .pc-stage-layout > :is(.interactive-side-nav, .annotation-side-panel) { position: static; z-index: auto; height: auto; width: auto; min-width: 0; max-width: none; max-height: none; overflow: visible; padding: var(--pc-s12); background: var(--pc-panel); color: var(--pc-text); border: 0; border-radius: 0; box-shadow: none; backdrop-filter: none; font: 400 var(--pc-body-size)/1.5 var(--pc-font); }
 .pc-stage-layout > .interactive-side-nav { border-inline-end: var(--pc-line-width) solid var(--pc-line) !important; }
 .pc-stage-layout > .annotation-side-panel { border-inline-start: var(--pc-line-width) solid var(--pc-line) !important; }
-.pc-stage-layout .interactive-side-nav-scroll-wrap { flex: 0 1 auto; margin-block-start: var(--pc-s8); max-height: min(62vh, 36rem); }
+/* 左侧栏在视口内定高：目录与业务状态各自滚动，避免 1080P 下状态区被底栏压没。
+   room = 顶栏(--pc-rail-h) + 画布标题 53 + 底栏 53 + 侧栏内边距 12。 */
+.pc-workbench:not(.mobile-pure-interactive, .presentation-mode) .pc-stage-interactive .pc-stage-layout > .interactive-side-nav { --pc-side-nav-room: calc(100dvh - var(--pc-rail-h) - 7.375rem); }
+.pc-stage-layout > .interactive-side-nav > .interactive-side-nav-inner { position: sticky; inset-block-start: var(--pc-rail-h); display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; max-height: var(--pc-side-nav-room, none); }
+.pc-stage-layout .interactive-side-nav-scroll-wrap { flex: 0 1 auto; margin-block-start: var(--pc-s8); max-height: 36rem; }
 .pc-stage-layout .interactive-side-nav-scroll { scrollbar-width: thin; }
 .pc-stage-layout .interactive-side-nav .nav-row { border-radius: var(--pc-r-control); min-height: var(--pc-control); color: var(--pc-body); }
 .pc-stage-layout .interactive-side-nav .nav-row.active { background: var(--pc-selected); color: var(--pc-text); font-weight: 700; }
-.pc-workbench .interactive-side-nav > .prototype-state-switcher { position: static; inset: auto; width: auto; margin-block-start: var(--pc-s12); padding: var(--pc-s12) 0 0; border: 0; border-block-start: var(--pc-line-width) solid var(--pc-line); border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; }
+.pc-workbench .interactive-side-nav .prototype-state-switcher { position: static; inset: auto; flex: 0 0 auto; width: auto; max-height: 45vh; overflow-y: auto; overscroll-behavior: contain; margin-block-start: var(--pc-s12); padding: var(--pc-s12) 0 0; border: 0; border-block-start: var(--pc-line-width) solid var(--pc-line); border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; }
 .pc-workbench .interactive-side-nav .prototype-state-switcher button { min-height: var(--pc-control); border-radius: var(--pc-r-control); color: var(--pc-body); }
 .pc-workbench .interactive-side-nav .prototype-state-switcher button.active { background: var(--pc-selected); color: var(--pc-text); }
 .pc-workbench .annotation-polling-field { display: flex; flex-wrap: wrap; gap: var(--pc-s8); }
